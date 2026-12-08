@@ -1133,3 +1133,35 @@ prune query against sqlite, and 9 stubbed-fetch checks of the export API calls
 (`scripts/backup.test.ts`, incl. that the token never appears in errors). Not
 checked: a real export. Needs the migration applied to staging, a deploy, and
 the three secrets from the operator.
+
+### Cutting D1 reads and writes (2026-12-08)
+
+The live instance showed high D1 usage. Reasoned from the code (no dashboard
+metrics available in the session) and checked every query plan against sqlite
+3.53 with all migrations applied. Biggest contributors, in order:
+
+1. `worker_job_runs` grew by one row a minute and was never pruned. Every
+   "latest reconciliation run" lookup (alerts every 15 minutes, Admin overview)
+   ordered by `id`, which `idx_worker_job_runs_job_started` (on `started_at`)
+   cannot serve, so each read the whole history plus a temp sort: ~1,440 more
+   rows per lookup per day of uptime. The cron also wrote three rows a minute
+   (INSERT + index entry + UPDATE). Now one row, updated in place after the run
+   (`recordReconciliationRun` in `src/index.ts`, ~1 write a minute); migration
+   `0013_reduce_d1_usage.sql` deletes the old history (a one-time write per
+   deleted row, after dropping the old index so the index entries cost nothing)
+   and indexes `job_name` alone, which serves `ORDER BY id DESC LIMIT 1`.
+2. `findUnboundScheduledPosts` (every minute) was planned on the UNIQUE index of
+   `workflow_instance_id`, where `IS NULL` counts as equality: it read every
+   draft and every imported post a minute. A unary `+` moves it onto
+   `idx_posts_due` (scheduled posts only); no migration dependency.
+3. Full `posts` scans: the dashboard's live poll (`status=scheduled,posting`,
+   every 15–60 s while open), the onboarding non-draft check, alerts' failure
+   burst count (every 15 min) and `resumeBudgetHolds` (every 15 min). Covered by
+   `idx_posts_user_status`, `idx_posts_failed_recent`, `idx_posts_budget_hold`.
+4. `checkAlerts` rewrote each active alert's title every 15 minutes even when
+   unchanged; it now writes only on a change.
+
+Left as is: `/uploads` costs one D1 write per read (the R2 Class B budget
+counter, by design, fails closed). Checked: typecheck, migration on sqlite over
+5,000 history rows, query plans. Needs: migration 0013 applied to staging, then
+a deploy (the code works before or after the migration).

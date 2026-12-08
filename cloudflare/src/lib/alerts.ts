@@ -175,8 +175,11 @@ export async function checkAlerts(env: Env, now = Math.floor(Date.now() / 1000))
         .run();
       raised.push(problem);
     } else {
-      // Keep the wording current (e.g. the count) without restarting the alert.
-      await database.prepare("UPDATE admin_alerts SET title = ?, detail = ? WHERE key = ?").bind(problem.title, problem.detail, problem.key).run();
+      // Keep the wording current (e.g. the count) without restarting the alert;
+      // a lasting problem would otherwise cost a write every 15 minutes.
+      if (existing.title !== problem.title || existing.detail !== problem.detail) {
+        await database.prepare("UPDATE admin_alerts SET title = ?, detail = ? WHERE key = ?").bind(problem.title, problem.detail, problem.key).run();
+      }
       if (existing.notified_at === null || existing.notified_at < remindBefore) reminded.push(problem);
     }
   }

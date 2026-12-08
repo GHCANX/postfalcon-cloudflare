@@ -67,6 +67,12 @@ function requireDeliveryClaimValues(post: DeliveryParams, instanceId: string, no
 // Long enough for several media uploads at the adapters' 20 s request timeout.
 const LEASE_SECONDS = 300;
 
+/**
+ * Runs every minute. The unary `+` keeps SQLite off the UNIQUE index on
+ * workflow_instance_id, where `IS NULL` counts as an equality match: that plan
+ * read every post without a Workflow (all drafts, every imported post). This
+ * way it walks idx_posts_due, which holds only scheduled posts.
+ */
 export async function findUnboundScheduledPosts(database: D1Database, limit = 10): Promise<ScheduledPost[]> {
   const result = await database
     .prepare(
@@ -75,7 +81,7 @@ export async function findUnboundScheduledPosts(database: D1Database, limit = 10
          FROM posts
         WHERE status = 'scheduled'
           AND scheduled_for IS NOT NULL
-          AND workflow_instance_id IS NULL
+          AND +workflow_instance_id IS NULL
         ORDER BY scheduled_for ASC
         LIMIT ?`,
     )

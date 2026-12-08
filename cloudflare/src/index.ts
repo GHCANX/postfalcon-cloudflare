@@ -119,45 +119,54 @@ async function ensurePostDeliveryWorkflows(env: Env, workflow: Workflow<Delivery
   return { created, repaired, scanned: unboundPosts.length };
 }
 
+/**
+ * Records the reconciliation outcome in one worker_job_runs row, updated in
+ * place: one D1 row written a minute instead of a new row (plus its index
+ * entry) and a second update. Only the latest run is ever read (alerts, Admin
+ * overview). The first run after migration 0013 inserts the row.
+ */
+async function recordReconciliationRun(
+  database: D1Database,
+  scheduledFor: string,
+  startedAt: number,
+  status: "completed" | "failed",
+  details: unknown,
+): Promise<void> {
+  const detailsJson = JSON.stringify(details);
+  const updated = await database
+    .prepare(
+      `UPDATE worker_job_runs
+          SET scheduled_for = ?, started_at = ?, completed_at = unixepoch(), status = ?, details_json = ?
+        WHERE id = (SELECT max(id) FROM worker_job_runs WHERE job_name = 'reconciliation')
+        RETURNING id`,
+    )
+    .bind(scheduledFor, startedAt, status, detailsJson)
+    .first<{ id: number }>();
+  if (updated) return;
+  await database
+    .prepare(
+      `INSERT INTO worker_job_runs (job_name, scheduled_for, started_at, completed_at, status, details_json)
+       VALUES ('reconciliation', ?, ?, unixepoch(), ?, ?)`,
+    )
+    .bind(scheduledFor, startedAt, status, detailsJson)
+    .run();
+}
+
 async function runReconciliation(
   env: Env,
   workflow: Workflow<DeliveryParams>,
   scheduledFor: string,
 ): Promise<void> {
-  const run = await env.DB.prepare(
-    `INSERT INTO worker_job_runs (job_name, scheduled_for, started_at, status)
-     VALUES (?, ?, unixepoch(), 'started')
-     RETURNING id`,
-  )
-    .bind("reconciliation", scheduledFor)
-    .first<{ id: number }>();
-
-  if (!run) throw new Error("Could not record reconciliation run");
-
+  const startedAt = Math.floor(Date.now() / 1000);
   try {
     const [delivery, expiredLeases] = await Promise.all([
       ensurePostDeliveryWorkflows(env, workflow),
       releaseExpiredDeliveryLeases(env.DB),
     ]);
-    await env.DB
-      .prepare(
-        `UPDATE worker_job_runs
-            SET status = 'completed', completed_at = unixepoch(), details_json = ?
-          WHERE id = ?`,
-      )
-      .bind(JSON.stringify({ delivery, expiredLeases }), run.id)
-      .run();
+    await recordReconciliationRun(env.DB, scheduledFor, startedAt, "completed", { delivery, expiredLeases });
     log("scheduled_reconciliation_completed", { scheduledFor, ...delivery, expiredLeases });
   } catch (error) {
-    const message = errorMessage(error);
-    await env.DB
-      .prepare(
-        `UPDATE worker_job_runs
-            SET status = 'failed', completed_at = unixepoch(), details_json = ?
-          WHERE id = ?`,
-      )
-      .bind(JSON.stringify({ error: message }), run.id)
-      .run();
+    await recordReconciliationRun(env.DB, scheduledFor, startedAt, "failed", { error: errorMessage(error) });
     throw error;
   }
 }

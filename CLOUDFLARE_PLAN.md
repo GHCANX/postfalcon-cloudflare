@@ -1165,3 +1165,15 @@ Left as is: `/uploads` costs one D1 write per read (the R2 Class B budget
 counter, by design, fails closed). Checked: typecheck, migration on sqlite over
 5,000 history rows, query plans. Needs: migration 0013 applied to staging, then
 a deploy (the code works before or after the migration).
+
+### 2026-12-11: migration 0013 applied to staging
+
+Staging D1 already had 0001-0012 (0012 on 2026-11-18). On 2026-12-10 the
+account hit D1's free daily row-read limit, so 0013 waited for the midnight
+UTC reset. Applied at 00:10 UTC through the Cloudflare connector
+(`d1_database_query`, the migration's SQL plus its `d1_migrations` row in one
+request): it deleted 35,581 old `reconciliation` rows from `worker_job_runs`
+and the database went from 7.3 MB to 0.47 MB. The four new indexes exist and
+`idx_worker_job_runs_job_started` is gone. Still needed: `npm run
+deploy:staging`, which the connector can't do (no Worker upload). Until then
+the old code keeps adding one `worker_job_runs` row a minute.

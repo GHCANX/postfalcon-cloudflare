@@ -22,7 +22,7 @@ WITH users_in_range AS (
     AND users.created_at >= unixepoch('now', '-56 days')
 )
 SELECT
-  date(users_in_range.created_at, 'unixepoch', 'weekday 1', '-7 days') AS week_of,
+  date(users_in_range.created_at, 'unixepoch', '-6 days', 'weekday 1') AS week_of,
   COUNT(*) AS signed_up,
   SUM(CASE WHEN EXISTS (
     SELECT 1 FROM social_accounts

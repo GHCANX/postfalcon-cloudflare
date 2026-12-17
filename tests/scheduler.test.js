@@ -132,6 +132,24 @@ describe('scheduler', () => {
     expect(rows[0].error_message).toMatch(/422/);
   });
 
+  it("clears a retried post's old error once it publishes", async () => {
+    const userId = await createUser('scheduler-retry@example.com');
+    const accountId = await createMastodonAccount(userId);
+    const postId = await createScheduledPost(userId, accountId);
+    await pool.query("UPDATE posts SET error_message = 'earlier failure' WHERE id = $1", [postId]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ id: 'status-retried' }))
+    );
+
+    await processDuePosts();
+
+    const { rows } = await pool.query('SELECT status, error_message FROM posts WHERE id = $1', [postId]);
+    expect(rows[0].status).toBe('posted');
+    expect(rows[0].error_message).toBeNull();
+  });
+
   it('fails clearly when a mastodon account is missing instance metadata', async () => {
     const userId = await createUser('scheduler3@example.com');
     const accountId = await createMastodonAccount(userId, {});
@@ -857,6 +875,38 @@ describe('scheduler', () => {
     await fs.unlink(path.join(uploadDir, filename)).catch(() => {});
   });
 
+  it("swaps '<' and '>' out of a YouTube description, which YouTube rejects", async () => {
+    const userId = await createUser('yt-desc@example.com');
+    const accountId = await createVideoAccount(userId, 'youtube');
+    const filename = `test-${crypto.randomUUID()}.mp4`;
+    await fs.writeFile(path.join(uploadDir, filename), 'fake-video-bytes');
+    const postId = await createScheduledPost(userId, accountId, 'Settings > Community nodes <here>');
+    await createPostMedia(postId, { url: `${process.env.BASE_URL}/uploads/${filename}`, mediaType: 'video' });
+    await pool.query('UPDATE posts SET platform_options = $2 WHERE id = $1', [
+      postId,
+      { youtube: { title: 'A title', privacy_status: 'private' } },
+    ]);
+
+    let meta;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, options) => {
+        const u = String(url);
+        if (u.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+          meta = JSON.parse(options.body);
+          return { ok: true, status: 200, headers: { get: () => 'https://upload.googleapis.com/resume/ghi' } };
+        }
+        if (u === 'https://upload.googleapis.com/resume/ghi') return jsonResponse({ id: 'yt-vid-3' });
+        throw new Error(`unexpected fetch: ${u}`);
+      })
+    );
+
+    await processDuePosts();
+
+    expect(meta.snippet.description).toBe('Settings › Community nodes ‹here›');
+    await fs.unlink(path.join(uploadDir, filename)).catch(() => {});
+  });
+
   it('fails a YouTube post that has no video', async () => {
     const userId = await createUser('yt-novideo@example.com');
     const accountId = await createVideoAccount(userId, 'youtube');
@@ -1378,7 +1428,8 @@ describe('scheduler', () => {
 
       const { rows } = await pool.query('SELECT status, error_message FROM posts WHERE id = $1', [postId]);
       expect(rows[0].status).toBe('failed');
-      expect(rows[0].error_message).toMatch(/no longer offers/);
+      expect(rows[0].error_message).toMatch(/account is set to private/);
+      expect(rows[0].error_message).toMatch(/only allows Only me/);
       expect(captured.init).toBeUndefined();
       await fs.unlink(path.join(uploadDir, filename)).catch(() => {});
     });

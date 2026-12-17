@@ -4,6 +4,18 @@ Tools for running postfalcon.co itself (the hosted service's partner programme a
 part of the app. Nothing in the app imports these, they aren't npm scripts, and they're left out
 of the Docker image. Self-hosters can ignore this folder.
 
+## Database compatibility
+
+- `funnel.sql` is a read-only **Cloudflare D1 / SQLite** report. It matches the D1 schema in
+  `cloudflare/migrations/0002_core_schema.sql`, including integer Unix-second timestamps.
+  Open the intended `postfalcon-staging` or `postfalcon-production` database in the Cloudflare
+  dashboard (Workers & Pages -> D1 -> Console) and paste the query there. It is not PostgreSQL:
+  do not run it with `psql` or against the Docker app's PostgreSQL database.
+- `morning-batch.sh` is separate operator tooling, not a Worker task and not a D1 script. It
+  orchestrates the Node.js Stripe partner-code and Gmail-draft scripts using local JSON lead
+  batches. It does not read or write the application database. Keep running it on an operator
+  machine with its Stripe/Gmail credentials; it is not deployed to Cloudflare Workers.
+
 - `partner-codes.js`: `node ops/partner-codes.js CODE1 CODE2 ...` adds partner promo codes to the
   Stripe coupon "Partner 20% off 3 months" (skips ones already there); with no codes, lists the
   existing codes and how often each has been used.
@@ -17,7 +29,7 @@ codes is best. Without `ops/.env` the script falls back to the app's own `.env`.
   `send <batch.json>` sends what's left as it is now. `status` shows where each one is. Batch files
   live in `ops/batches/` (git-ignored; format in the script's header comment).
 
-  One-time setup (about 15 minutes):
+  One-time setup (about 15 minutes): 
   1. console.cloud.google.com: create a NEW project (not the Postfalcon one: its Google
      verification covers YouTube and sign-in, and a Gmail scope would pull it into a much stricter
      review). APIs & Services -> Library -> Gmail API -> Enable.

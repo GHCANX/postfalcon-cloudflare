@@ -90,6 +90,18 @@
     </section>
 
     <section class="api-docs-section">
+      <h2>Media by link</h2>
+      <p>
+        Instead of uploading files as <code>media</code>, pass <code>media_urls</code>: a JSON array of up
+        to 10 public links to images or a video (a JSON string or repeated field in a multipart request).
+        Postfalcon downloads each file and attaches it in order, after any uploaded files. Google Drive and
+        Dropbox share links work if they're shared with anyone who has the link. Each file must be an image
+        (JPEG, PNG, WebP, GIF) or video (MP4, MOV, WebM) under 200MB. If any link fails, the post isn't
+        created and the response is <code>400</code> with the reason.
+      </p>
+    </section>
+
+    <section class="api-docs-section">
       <h2>Repeated posts</h2>
       <p>
         Add <code>repeat_interval</code> (<code>daily</code>, <code>weekly</code>, or <code>monthly</code>)

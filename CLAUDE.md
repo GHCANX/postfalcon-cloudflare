@@ -170,6 +170,12 @@ lib/                 passport strategy, mailer (real SMTP via nodemailer, falls 
                      bucket when S3_BUCKET is set — routes/uploads.js then streams /uploads/<name>
                      from it, so media URLs never change; always go through readMedia/copyMedia/
                      deleteMedia/storeUploadedFile rather than touching uploadDir directly),
+                     remoteMedia.js (fetchRemoteMedia: POST /api/v1/posts' `media_urls` — downloads public
+                     image/video links (Drive/Dropbox share links rewritten) into storage, SSRF-guarded: http(s)
+                     only, every resolved address must be public, checked inside the socket's own lookup so DNS
+                     rebinding can't bypass it, redirects re-checked, 200MB cap; REMOTE_MEDIA_ALLOW_PRIVATE=true
+                     lifts the address check. It's how the MCP create_post tool attaches media, since a
+                     connector can't receive a chat attachment),
                      imageFit.js (fitForInstagram: centres a photo outside Instagram's 4:5–1.91:1 on a
                      blurred copy of itself and converts to JPEG, via `sharp` — the Instagram adapter
                      publishes that temporary copy instead of the original and deletes it afterwards),

@@ -256,7 +256,7 @@ Restart the app after editing `.env`: `docker compose up -d`, or `pm2 reload pos
 | YouTube         | Yes (Google Cloud)     | Unverified apps only allow listed test users; uploads are private until Google's YouTube API audit |
 | TikTok          | Yes                    | Posts are private until TikTok's Direct Post audit                           |
 | Pinterest       | Yes                    | Needs Standard access for real Pins (Trial access only reaches the sandbox)   |
-| LinkedIn        | Yes                    | LinkedIn requires the developer app to belong to a Company Page (any page you admin); posts go to the user's personal profile; text only for now |
+| LinkedIn        | Yes                    | LinkedIn requires the developer app to belong to a Company Page (any page you admin); posts go to the user's personal profile, with text, up to 20 images or one video |
 | X               | Yes                    | Posting requires a paid X API plan                                            |
 
 The review processes are run by each platform and can take days or weeks. Until a review

@@ -958,21 +958,135 @@ describe('scheduler', () => {
     expect(rows[0].platform_post_id).toBe('urn:li:share:999');
   });
 
-  it('fails a LinkedIn post with media attached (not supported yet)', async () => {
-    const userId = await createUser('li-media@example.com');
-    const res = await pool.query(
-      `INSERT INTO social_accounts (user_id, platform, display_name, external_account_id, access_token)
-       VALUES ($1, 'linkedin', 'Alice', 'li-124', 'valid-token') RETURNING id`,
-      [userId]
-    );
-    const postId = await createScheduledPost(userId, res.rows[0].id, 'with a photo');
-    await createPostMedia(postId, { url: `${process.env.BASE_URL}/uploads/whatever.jpg` });
+  describe('LinkedIn media', () => {
+    async function linkedinAccount(email) {
+      const userId = await createUser(email);
+      const res = await pool.query(
+        `INSERT INTO social_accounts (user_id, platform, display_name, external_account_id, access_token)
+         VALUES ($1, 'linkedin', 'Alice', 'li-124', 'valid-token') RETURNING id`,
+        [userId]
+      );
+      return { userId, accountId: res.rows[0].id };
+    }
+    async function mediaFile(ext, bytes = 'fake-bytes') {
+      const filename = `test-${crypto.randomUUID()}.${ext}`;
+      await fs.writeFile(path.join(uploadDir, filename), bytes);
+      return `${process.env.BASE_URL}/uploads/${filename}`;
+    }
+    const headers = (map = {}) => ({ get: (h) => map[h.toLowerCase()] ?? null });
+    // A LinkedIn API stand-in: hands out image/video URNs, records uploads, accepts the post.
+    function mockLinkedIn() {
+      const calls = { posts: [], imagePuts: [], videoPuts: [], finalize: null };
+      let n = 0;
+      const fetchMock = vi.fn(async (url, options = {}) => {
+        const u = String(url);
+        if (u === 'https://api.linkedin.com/rest/images?action=initializeUpload') {
+          n += 1;
+          return jsonResponse({ value: { uploadUrl: `https://upload.example/img${n}`, image: `urn:li:image:I${n}` } });
+        }
+        if (u.startsWith('https://upload.example/img')) {
+          calls.imagePuts.push({ url: u, auth: options.headers.Authorization, size: options.body.length });
+          return { ok: true, status: 201, text: async () => '', headers: headers() };
+        }
+        if (u === 'https://api.linkedin.com/rest/videos?action=initializeUpload') {
+          const size = JSON.parse(options.body).initializeUploadRequest.fileSizeBytes;
+          return jsonResponse({
+            value: {
+              video: 'urn:li:video:V1',
+              uploadToken: '',
+              uploadInstructions: [
+                { uploadUrl: 'https://upload.example/vid1', firstByte: 0, lastByte: 4 },
+                { uploadUrl: 'https://upload.example/vid2', firstByte: 5, lastByte: size - 1 },
+              ],
+            },
+          });
+        }
+        if (u.startsWith('https://upload.example/vid')) {
+          calls.videoPuts.push(Buffer.from(options.body).toString());
+          return { ok: true, status: 200, text: async () => '', headers: headers({ etag: `etag-${calls.videoPuts.length}` }) };
+        }
+        if (u === 'https://api.linkedin.com/rest/videos?action=finalizeUpload') {
+          calls.finalize = JSON.parse(options.body).finalizeUploadRequest;
+          return { ok: true, status: 200, text: async () => '', headers: headers() };
+        }
+        if (u === `https://api.linkedin.com/rest/videos/${encodeURIComponent('urn:li:video:V1')}`) {
+          return jsonResponse({ status: 'AVAILABLE' });
+        }
+        if (u === 'https://api.linkedin.com/rest/posts') {
+          calls.posts.push(JSON.parse(options.body));
+          return { ok: true, status: 201, text: async () => '', headers: headers({ 'x-restli-id': 'urn:li:share:777' }) };
+        }
+        throw new Error(`unexpected fetch ${u}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      return calls;
+    }
 
-    await processDuePosts();
+    it('uploads one image and attaches it, with its alt text', async () => {
+      const { userId, accountId } = await linkedinAccount('li-img@example.com');
+      const postId = await createScheduledPost(userId, accountId, 'with a photo');
+      await createPostMedia(postId, { url: await mediaFile('jpg'), altText: 'a desk' });
+      const calls = mockLinkedIn();
 
-    const { rows } = await pool.query('SELECT * FROM posts WHERE id = $1', [postId]);
-    expect(rows[0].status).toBe('failed');
-    expect(rows[0].error_message).toMatch(/not supported yet/);
+      await processDuePosts();
+
+      expect(calls.imagePuts).toEqual([{ url: 'https://upload.example/img1', auth: 'Bearer valid-token', size: 10 }]);
+      expect(calls.posts[0]).toMatchObject({
+        author: 'urn:li:person:li-124',
+        commentary: 'with a photo',
+        content: { media: { id: 'urn:li:image:I1', altText: 'a desk' } },
+      });
+      const { rows } = await pool.query('SELECT * FROM posts WHERE id = $1', [postId]);
+      expect(rows[0].status).toBe('posted');
+      expect(rows[0].platform_post_id).toBe('urn:li:share:777');
+    });
+
+    it('posts several images as a multi-image post, in order', async () => {
+      const { userId, accountId } = await linkedinAccount('li-multi@example.com');
+      const postId = await createScheduledPost(userId, accountId, 'three photos');
+      await createPostMedia(postId, { url: await mediaFile('jpg'), position: 0 });
+      await createPostMedia(postId, { url: await mediaFile('png'), position: 1 });
+      await createPostMedia(postId, { url: await mediaFile('gif'), position: 2 });
+      const calls = mockLinkedIn();
+
+      await processDuePosts();
+
+      expect(calls.posts[0].content).toEqual({
+        multiImage: { images: [{ id: 'urn:li:image:I1' }, { id: 'urn:li:image:I2' }, { id: 'urn:li:image:I3' }] },
+      });
+      const { rows } = await pool.query('SELECT status FROM posts WHERE id = $1', [postId]);
+      expect(rows[0].status).toBe('posted');
+    });
+
+    it('uploads a video in parts, finalizes it with the part ETags, then posts it', async () => {
+      const { userId, accountId } = await linkedinAccount('li-vid@example.com');
+      const postId = await createScheduledPost(userId, accountId, 'a clip');
+      await createPostMedia(postId, { url: await mediaFile('mp4', '0123456789'), mediaType: 'video' });
+      const calls = mockLinkedIn();
+
+      await processDuePosts();
+
+      expect(calls.videoPuts).toEqual(['01234', '56789']);
+      expect(calls.finalize).toEqual({ video: 'urn:li:video:V1', uploadToken: '', uploadedPartIds: ['etag-1', 'etag-2'] });
+      expect(calls.posts[0].content).toEqual({ media: { id: 'urn:li:video:V1' } });
+      const { rows } = await pool.query('SELECT status FROM posts WHERE id = $1', [postId]);
+      expect(rows[0].status).toBe('posted');
+    });
+
+    it('fails a post mixing a video with images (LinkedIn allows one or the other)', async () => {
+      const { userId, accountId } = await linkedinAccount('li-mixed@example.com');
+      const postId = await createScheduledPost(userId, accountId, 'mixed');
+      await createPostMedia(postId, { url: await mediaFile('mp4'), mediaType: 'video', position: 0 });
+      await createPostMedia(postId, { url: await mediaFile('jpg'), position: 1 });
+      const calls = mockLinkedIn();
+
+      await processDuePosts();
+
+      expect(calls.posts).toHaveLength(0);
+      const { rows } = await pool.query('SELECT status, error_message FROM posts WHERE id = $1', [postId]);
+      expect(rows[0].status).toBe('failed');
+      expect(rows[0].error_message).toMatch(/one video, or up to 20 images/);
+    });
   });
 
   it('publishes a due Pinterest pin using the board stored at connect time', async () => {

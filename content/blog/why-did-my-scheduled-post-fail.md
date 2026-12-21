@@ -36,7 +36,8 @@ check. A text post that's fine for Bluesky and LinkedIn will still fail on Insta
 ## A kind of post the platform doesn't take (yet)
 
 - **Bluesky** takes images but not video.
-- **LinkedIn** is text-only in Postfalcon for now: a post with an image or video attached fails.
+- **LinkedIn** takes one video or up to 20 images in a post, not both. A post mixing a video with
+  images fails.
 - **TikTok** won't post publicly from a private TikTok account. Make the account public in the
   TikTok app, or choose a different privacy level for the post.
 - **Instagram** only accepts photos between 4:5 (portrait) and 1.91:1 (wide). Postfalcon fits

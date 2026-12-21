@@ -125,7 +125,9 @@ lib/platforms.js     The platform registry — the ONE place a social platform i
                      publish() tries the other boards, then creates one, saves what worked and
                      records refused ids in metadata.unusable_board_ids. Always needs an image —
                      there's no text-only Pin. LinkedIn posts to the user's
-                     personal profile (not a Company Page) and is text-only for now; its access
+                     personal profile (not a Company Page): text, 1-20 images (uploaded via the
+                     Images API, WebP/HEIC converted to JPEG) or one video (Videos API, multi-part
+                     upload + finalize, then waits for AVAILABLE); its access
                      token has no refresh_token for standard apps, so it just expires (~60 days)
                      and surfaces as a normal failed-post error until reconnected.
 routes/              One file per resource, mounted in app.js. requireAuth applied at app.use() level,

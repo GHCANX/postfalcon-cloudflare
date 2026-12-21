@@ -39,7 +39,8 @@ import { isPlatformEnabled } from './lib/platforms.js';
 import { ensurePlatformSettingsLoaded } from './lib/platformSettings.js';
 import pagesRouter from './routes/pages.js';
 import blogRouter from './routes/blog.js';
-import { isBlogEnabled } from './lib/blog.js';
+import { isBlogEnabled, SECTIONS } from './lib/blog.js';
+import { sectionRouter } from './routes/sections.js';
 import { readInstanceSettings, resolveSettings, DEFAULT_SITE_NAME } from './lib/instanceSettings.js';
 import { billingConfigured } from './lib/billing.js';
 import { envConfigured, smtpConfigured } from './lib/config.js';
@@ -307,6 +308,11 @@ app.use('/api/admin', requireAdmin, adminRouter);
 if (isBlogEnabled()) {
   // Also 404 while Admin -> Settings has the public website off.
   app.use('/blog', (req, res, next) => (res.locals.blogEnabled ? next() : res.status(404).render('404')), blogRouter);
+  // /guides and /compare: the same Markdown pages as the blog, other folders (lib/blog.js SECTIONS),
+  // behind the same switch.
+  for (const section of Object.values(SECTIONS)) {
+    app.use(section.path, (req, res, next) => (res.locals.blogEnabled ? next() : res.status(404).render('404')), sectionRouter(section));
+  }
 }
 app.use('/', pagesRouter);
 

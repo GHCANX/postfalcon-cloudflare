@@ -4,7 +4,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { logPageVisit } from '../lib/activityLog.js';
 import { connectablePlatforms, livePlatforms, PLATFORM_IDS, isPlatformOffered } from '../lib/platforms.js';
 import { PLANS, isEntitled, selfHosted, canUsePlatform } from '../lib/billing.js';
-import { listPosts } from '../lib/blog.js';
+import { listPosts, SECTIONS } from '../lib/blog.js';
 import { signupGate } from '../lib/signups.js';
 import { onboardingStatus, adminSetupStatus } from '../lib/onboarding.js';
 
@@ -195,6 +195,18 @@ router.get('/admin/activity', requireAdmin, (req, res) => {
   res.render('admin-activity', { email: req.user.email });
 });
 
+// /guides and /compare (lib/blog.js SECTIONS): each index page, then its pages.
+async function sectionUrls() {
+  const urls = [];
+  for (const section of Object.values(SECTIONS)) {
+    urls.push({ loc: section.path, lastmod: null });
+    for (const p of await listPosts({ dir: section.dir })) {
+      urls.push({ loc: `${section.path}/${p.slug}`, lastmod: (p.updated || p.date).toISOString().slice(0, 10) });
+    }
+  }
+  return urls;
+}
+
 router.get(
   '/sitemap.xml',
   asyncHandler(async (req, res) => {
@@ -206,6 +218,7 @@ router.get(
       ...pages.map((loc) => ({ loc, lastmod: null })),
       ...(blogEnabled ? [{ loc: '/blog', lastmod: null }] : []),
       ...posts.map((p) => ({ loc: `/blog/${p.slug}`, lastmod: (p.updated || p.date).toISOString().slice(0, 10) })),
+      ...(blogEnabled ? await sectionUrls() : []),
     ];
     const body =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +

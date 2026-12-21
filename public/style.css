@@ -6856,3 +6856,15 @@ a.toast {
     max-width: none;
   }
 }
+
+/* /guides and /compare index pages (views/section-index.ejs) + the section link on their pages */
+.section-group { margin-top: var(--space-5); }
+.section-group-title {
+  margin: 0 0 var(--space-4);
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.blog-section-crumb { margin: 0 0 var(--space-3); font-size: 0.875rem; }
+.blog-section-crumb a { color: inherit; opacity: 0.75; text-decoration: none; }
+.blog-section-crumb a:hover { opacity: 1; text-decoration: underline; }

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script src="/theme-init.js?v=<%= assetVersion %>"></script>
+<meta name="color-scheme" content="light dark">
+<title><%= section.title %> - <%= siteName %></title>
+<meta name="description" content="<%= section.description %>">
+<link rel="canonical" href="<%= process.env.BASE_URL %><%= section.path %>">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Postfalcon">
+<meta property="og:title" content="<%= section.title %> - Postfalcon">
+<meta property="og:description" content="<%= section.description %>">
+<meta property="og:url" content="<%= process.env.BASE_URL %><%= section.path %>">
+<meta property="og:image" content="<%= process.env.BASE_URL %>/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="<%= logoUrl || '/favicon.svg' %>">
+<link rel="stylesheet" href="/style.css?v=<%= assetVersion %>">
+</head>
+<body>
+<div class="landing dark-canvas">
+  <%- include('partials/site-header') %>
+
+  <main class="blog-main blog-index-main">
+    <header class="blog-hero">
+      <h1><%= section.title %></h1>
+      <p class="landing-subhead"><%= section.description %></p>
+    </header>
+
+    <% if (groups.length === 0) { %>
+    <p class="blog-empty">Nothing published yet &mdash; check back soon.</p>
+    <% } %>
+
+    <% groups.forEach((group) => { %>
+    <section class="section-group">
+      <% if (group.name) { %><h2 class="section-group-title"><%= group.name %></h2><% } %>
+      <div class="blog-grid">
+        <% group.posts.forEach((post) => { %>
+        <article class="blog-card">
+          <a href="<%= section.path %>/<%= post.slug %>" class="blog-card-link">
+            <div class="blog-card-body">
+              <% if (post.tags.length) { %><p class="blog-card-category"><%= post.tags[0] %></p><% } %>
+              <h2><%= post.title %></h2>
+              <p class="blog-card-excerpt"><%= post.description %></p>
+            </div>
+          </a>
+        </article>
+        <% }); %>
+      </div>
+    </section>
+    <% }); %>
+  </main>
+
+  <footer class="landing-footer">
+    <span>&copy; <%= new Date().getFullYear() %> Postfalcon<% if (operatorName) { %> &middot; operated by <%= operatorName %><% if (operatorAbn) { %> (ABN <%= operatorAbn %>)<% } %><% } %></span>
+    <a href="/blog">Blog</a>
+    <a href="/guides">Guides</a>
+    <a href="/compare">Compare</a>
+    <a href="/pricing">Pricing</a>
+    <a href="/api-docs">API docs</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+  </footer>
+</div>
+<%- include('partials/analytics') %>
+</body>
+</html>

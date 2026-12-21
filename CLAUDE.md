@@ -210,6 +210,13 @@ content/blog/*.md    The blog — one Markdown file per post (frontmatter: title
                      (env var `ENABLE_BLOG`, on unless explicitly `"false"`) gates the route mount in
                      app.js, the sitemap entries, and the nav/footer `Blog` link (via `app.locals.blogEnabled`,
                      so every view has it without each route passing it explicitly) all from one place.
+content/guides/*.md, content/compare/*.md  Same Markdown pipeline at /guides and /compare (lib/blog.js `SECTIONS`,
+                     served by routes/sections.js, rendered by blog-post.ejs with a `section` local, index =
+                     views/section-index.ejs grouped by frontmatter `group`/`order`), same on/off switch as the blog,
+                     in the sitemap. Guides = "post to <network> from Claude / n8n" + n8n templates; compare =
+                     competitor alternative pages, whose prices must be re-checked on the competitor's own site
+                     and dated in the page. tests/sections.test.js fails on any internal link to a missing or draft
+                     page. Dates are UTC: a page dated today in Sydney stays hidden until UTC midnight.
 routes/analytics.js  Reverse-proxies /stats/* to a self-hosted Umami instance (see docs/analytics-setup.md)
                      so the tracking script/data stay same-origin — mounted with express.raw() BEFORE
                      express.json(), same reasoning as the Stripe webhook. 404s if UMAMI_HOST is unset.

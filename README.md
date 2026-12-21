@@ -2,8 +2,8 @@
 
 Open-source social media scheduler. Write a post once, schedule it on a calendar, and
 Postfalcon publishes it on time to **Mastodon, Bluesky, Facebook, Instagram, Threads,
-Telegram, YouTube, TikTok, Pinterest and LinkedIn** (X is built in too, for anyone on a paid
-X API plan).
+Telegram, YouTube, TikTok, Pinterest and LinkedIn**. (Self-hosters with a paid X API plan can
+also switch on X; it isn't offered on postfalcon.co.)
 
 If Postfalcon is useful to you, a ⭐ on GitHub helps it get listed in directories.
 
@@ -22,6 +22,14 @@ If Postfalcon is useful to you, a ⭐ on GitHub helps it get listed in directori
 
 Use the hosted version at [postfalcon.co](https://postfalcon.co), or run it yourself: this
 repository is the whole thing.
+
+- **Hosted (postfalcon.co):** connect each account with a normal login. No developer apps, API keys
+  or platform reviews; that's all done already. Mastodon, Bluesky and Telegram are free; the other
+  networks are on paid plans (Standard $29/month for 5 channels, Team $39 for 10, Pro $49 for 30),
+  with a 7-day free trial.
+- **Self-hosted:** free and complete, but for Facebook, Instagram, Threads, YouTube, TikTok,
+  Pinterest and LinkedIn you register your own developer app with each platform (see
+  [Social platforms at a glance](#social-platforms-at-a-glance) below). Mastodon, Bluesky and Telegram need none.
 
 <details>
 <summary><b>More screenshots</b>: composer, analytics, accounts, admin</summary>
@@ -248,7 +256,7 @@ Restart the app after editing `.env`: `docker compose up -d`, or `pm2 reload pos
 | YouTube         | Yes (Google Cloud)     | Unverified apps only allow listed test users; uploads are private until Google's YouTube API audit |
 | TikTok          | Yes                    | Posts are private until TikTok's Direct Post audit                           |
 | Pinterest       | Yes                    | Needs Standard access for real Pins (Trial access only reaches the sandbox)   |
-| LinkedIn        | Yes                    | The app must be linked to a LinkedIn Company Page; text posts only            |
+| LinkedIn        | Yes                    | LinkedIn requires the developer app to belong to a Company Page (any page you admin); posts go to the user's personal profile; text only for now |
 | X               | Yes                    | Posting requires a paid X API plan                                            |
 
 The review processes are run by each platform and can take days or weeks. Until a review

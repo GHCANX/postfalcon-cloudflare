@@ -3,6 +3,7 @@ title: "How to Post to Social Media from Claude"
 slug: post-to-social-media-from-claude
 description: "Connect Claude to your social accounts in two minutes with a custom connector, then ask it to write, schedule and check posts for Instagram, LinkedIn, Bluesky, Threads and more. Works in Claude.ai, Claude Desktop and Claude Code."
 date: 2026-12-16
+updated: 2026-12-21
 author: nathan
 tags: ["Guides", "AI Agents"]
 heroGradient: ["#d97757", "#6d4dff"]
@@ -77,13 +78,19 @@ Once the posts Claude writes sound like you, let it schedule them directly.
 
 ## What Claude can and can't do here
 
-Claude can list your accounts and posts, write and schedule new posts (text), edit or reschedule
+Claude can list your accounts and posts, write and schedule new posts, edit or reschedule
 drafts and scheduled posts, delete posts, and read your post analytics: views, likes, comments
 and shares, per platform.
 
-It can't attach images or videos from the chat yet. For a photo post, ask Claude for a draft,
-then add the photo to it in Postfalcon. Platforms that need media (Instagram, Pinterest, YouTube,
-TikTok) need that step before they'll publish.
+Posts can carry images or a video too. Give Claude a link to the file: an image on your website,
+or a Google Drive or Dropbox file shared with "anyone with the link". Postfalcon downloads it and
+attaches it, so Instagram, Pinterest, TikTok and YouTube posts work from the chat as well:
+
+> Post this photo to Instagram tomorrow at 9am with a short caption about our winter blend:
+> https://drive.google.com/file/d/...
+
+One catch: a photo you paste straight into the chat can't be handed on to the connector. Claude
+sees it, but it has no link to pass along, so share it from Drive or Dropbox first.
 
 ## In Claude Code or Claude Desktop
 

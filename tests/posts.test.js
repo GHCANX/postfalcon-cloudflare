@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -629,5 +629,130 @@ describe('youtube options', () => {
       other: { x: 1 },
       youtube: { title: 'New title', privacy_status: 'public', made_for_kids: true },
     });
+  });
+});
+
+describe('media by link (media_urls)', () => {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  let server;
+  let base;
+
+  beforeAll(async () => {
+    const http = await import('node:http');
+    server = http.createServer((req, res) => {
+      if (req.url === '/photo.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(png);
+      if (req.url === '/drive/photo.jpg') return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(png);
+      if (req.url === '/moved') return res.writeHead(302, { Location: '/photo.png' }).end();
+      if (req.url === '/page') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html></html>');
+      res.writeHead(404).end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  // The test server is on loopback, which the fetcher refuses unless this is set.
+  beforeEach(() => {
+    process.env.REMOTE_MEDIA_ALLOW_PRIVATE = 'true';
+  });
+  afterEach(() => {
+    delete process.env.REMOTE_MEDIA_ALLOW_PRIVATE;
+  });
+
+  async function accountFor(client) {
+    const account = await client.post('/api/v1/social-accounts').send({ platform: 'twitter', display_name: '@me' });
+    return account.body.id;
+  }
+
+  it('downloads linked images and attaches them in order, following redirects', async () => {
+    const client = await loginNewUser();
+    const res = await client.post('/api/v1/posts').send({
+      social_account_id: await accountFor(client),
+      content: 'with photos',
+      media_urls: [`${base}/photo.png`, `${base}/moved`, `${base}/drive/photo.jpg`],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.media).toHaveLength(3);
+    expect(res.body.media.map((m) => m.media_type)).toEqual(['image', 'image', 'image']);
+    expect(res.body.media[2].url).toMatch(/\.jpg$/);
+    const stored = path.join(uploadDir, path.basename(res.body.media[0].url));
+    expect(fs.readFileSync(stored).equals(png)).toBe(true);
+  });
+
+  it('refuses a link that is not an image or video, and creates nothing', async () => {
+    const client = await loginNewUser();
+    const res = await client.post('/api/v1/posts').send({
+      social_account_id: await accountFor(client),
+      content: 'bad link',
+      media_urls: [`${base}/photo.png`, `${base}/page`],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/isn't an image or video/);
+    const list = await client.get('/api/v1/posts');
+    expect(list.body).toHaveLength(0);
+  });
+
+  it('refuses a link that answers with an error', async () => {
+    const client = await loginNewUser();
+    const res = await client.post('/api/v1/posts').send({
+      social_account_id: await accountFor(client),
+      content: 'missing',
+      media_urls: [`${base}/nope.png`],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/answered 404/);
+  });
+
+  it('refuses private and loopback addresses unless allowed', async () => {
+    delete process.env.REMOTE_MEDIA_ALLOW_PRIVATE;
+    const client = await loginNewUser();
+    const res = await client.post('/api/v1/posts').send({
+      social_account_id: await accountFor(client),
+      content: 'ssrf',
+      media_urls: [`${base}/photo.png`],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/not a public address/);
+
+    const byName = await client.post('/api/v1/posts').send({
+      social_account_id: await accountFor(client),
+      content: 'ssrf by name',
+      media_urls: [`http://localhost:${server.address().port}/photo.png`],
+    });
+    expect(byName.status).toBe(400);
+    expect(byName.body.error).toMatch(/not a public address/);
+  });
+
+  it('rejects non-http links and more than 10 media', async () => {
+    const client = await loginNewUser();
+    const id = await accountFor(client);
+    const ftp = await client.post('/api/v1/posts').send({ social_account_id: id, content: 'x', media_urls: ['ftp://example.com/a.png'] });
+    expect(ftp.status).toBe(400);
+    const many = await client
+      .post('/api/v1/posts')
+      .send({ social_account_id: id, content: 'x', media_urls: Array.from({ length: 11 }, (_, i) => `${base}/p${i}.png`) });
+    expect(many.status).toBe(400);
+  });
+
+  it('classifies addresses and rewrites share links', async () => {
+    const { isPublicAddress, directDownloadUrl } = await import('../lib/remoteMedia.js');
+    for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.0.10', '169.254.169.254', '100.64.0.1', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1']) {
+      expect(isPublicAddress(ip)).toBe(false);
+    }
+    for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) {
+      expect(isPublicAddress(ip)).toBe(true);
+    }
+    expect(directDownloadUrl('https://drive.google.com/file/d/abc123/view?usp=sharing')).toBe(
+      'https://drive.google.com/uc?export=download&id=abc123'
+    );
+    expect(directDownloadUrl('https://www.dropbox.com/scl/fi/xyz/a.jpg?rlkey=k&dl=0')).toBe(
+      'https://www.dropbox.com/scl/fi/xyz/a.jpg?rlkey=k&raw=1'
+    );
   });
 });

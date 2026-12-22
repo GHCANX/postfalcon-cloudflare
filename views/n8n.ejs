@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script src="/theme-init.js?v=<%= assetVersion %>"></script>
+<meta name="color-scheme" content="light dark">
+<title>Post to TikTok, Instagram and YouTube from n8n — <%= siteName %></title>
+<meta name="description" content="Publish to TikTok, Instagram and YouTube from an n8n workflow without your own developer app or platform audit. One verified n8n node, posts go out public.">
+<%- include('partials/social-meta', { seo: {
+  title: 'Post to TikTok, Instagram and YouTube from n8n',
+  description: 'Publish to TikTok, Instagram and YouTube from an n8n workflow without your own developer app or platform audit. One verified n8n node, posts go out public.',
+  path: '/n8n',
+} }) %>
+<link rel="icon" href="<%= logoUrl || '/favicon.svg' %>">
+<link rel="stylesheet" href="/style.css?v=<%= assetVersion %>">
+</head>
+<body>
+<div class="landing landing-home">
+  <%- include('partials/platform-icons') %>
+
+  <%- include('partials/site-header') %>
+
+  <main>
+    <section class="home-hero">
+      <div class="home-hero-inner">
+        <p class="home-overline">For n8n builders</p>
+        <h1 class="n8n-h1">
+          <span class="home-line">Post to TikTok, Instagram and YouTube from n8n.</span>
+          <span class="home-mark">No developer app.<svg class="home-mark-line" viewBox="0 0 320 22" preserveAspectRatio="none" aria-hidden="true"><path d="M5 14C70 5 150 5 210 10s70 6 105 1" stroke="currentColor" stroke-width="9" stroke-linecap="round" fill="none"/></svg></span>
+        </h1>
+        <p class="home-hero-lead">
+          Your workflow or AI writes the post. The <%= siteName %> node publishes it, public, through
+          each platform&rsquo;s official API. You connect your accounts by logging in: no Google Cloud
+          project, no Meta app review, no TikTok audit.
+        </p>
+        <% if (promoCode) { %>
+        <p class="n8n-code">Your code <strong><%= promoCode %></strong> &middot; enter it at checkout</p>
+        <% } %>
+        <div class="home-hero-actions">
+          <a href="/pricing" class="home-btn home-btn-primary">Start free trial</a>
+          <a href="#how" class="home-textlink">See how it works &rarr;</a>
+        </div>
+        <p class="home-hero-note">7-day free trial &middot; no card needed &middot; verified node on n8n Cloud</p>
+      </div>
+    </section>
+
+    <section class="home-section">
+      <div class="home-band">
+        <p class="home-overline">Why it&rsquo;s hard on your own</p>
+        <h2 class="home-h2">n8n can build the post. Getting it out is the hard part.</h2>
+        <div class="n8n-pains">
+          <div class="n8n-pain">
+            <h3><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#pi-tiktok"></use></svg> TikTok</h3>
+            <p>n8n has no TikTok node. The Content Posting API needs a developer app, and until TikTok audits it, everything you post is visible only to you.</p>
+          </div>
+          <div class="n8n-pain">
+            <h3><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#pi-instagram"></use></svg> Instagram</h3>
+            <p>No Instagram node either. The Graph API means a Meta developer app, App Review, expiring tokens and two API calls for every post.</p>
+          </div>
+          <div class="n8n-pain">
+            <h3><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#pi-youtube"></use></svg> YouTube</h3>
+            <p>The YouTube node needs your own Google Cloud OAuth app, and until Google audits it, every upload is forced to private.</p>
+          </div>
+        </div>
+        <p class="n8n-pains-after"><%= siteName %> has already been through all three approvals, so you skip them.</p>
+      </div>
+    </section>
+
+    <section id="how" class="home-section home-agent">
+      <div class="home-agent-inner">
+        <div class="home-agent-copy">
+          <p class="home-overline">How it works</p>
+          <h2 class="home-h2">Three steps, about ten minutes.</h2>
+          <ol class="home-agent-steps">
+            <li><span class="home-agent-step-num">1</span><span><strong>Connect your accounts</strong> in <%= siteName %> by logging in to TikTok, Instagram and YouTube.</span></li>
+            <li><span class="home-agent-step-num">2</span><span><strong>Add the <%= siteName %> node.</strong> On n8n Cloud it&rsquo;s verified: search for it on the canvas. Self-hosted: install <code>n8n-nodes-postfalcon</code> under Community Nodes.</span></li>
+            <li><span class="home-agent-step-num">3</span><span><strong>Paste an API token</strong> from Settings &rarr; API access into the node&rsquo;s credential, pick your accounts, and run it.</span></li>
+          </ol>
+          <p>One node posts to several accounts at once, with video or images, now or on a schedule. TikTok and YouTube settings (privacy, title, comments) sit right in the node.</p>
+        </div>
+        <div class="home-terminal">
+          <div class="home-terminal-head">
+            <span class="home-terminal-dots"><i></i><i></i><i></i></span>
+            <span class="home-terminal-label"><%= siteName %> &middot; Post &rarr; Create</span>
+          </div>
+          <dl class="n8n-node">
+            <div><dt>Accounts</dt><dd>My TikTok, My YouTube channel</dd></div>
+            <div><dt>Content</dt><dd>{{ $json.caption }}</dd></div>
+            <div><dt>Media binary fields</dt><dd>data</dd></div>
+            <div><dt>When</dt><dd>Publish now</dd></div>
+            <div><dt>TikTok: privacy level</dt><dd>Public</dd></div>
+            <div><dt>YouTube: visibility</dt><dd>Public</dd></div>
+          </dl>
+          <p class="n8n-node-out">&#10003; 2 posts created &middot; published to TikTok and YouTube</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="home-section home-faq">
+      <div class="home-band">
+        <p class="home-overline">FAQ</p>
+        <h2 class="home-h2">Questions, answered.</h2>
+        <div class="home-faq-list">
+          <details>
+            <summary>Do the posts really go out public?</summary>
+            <p>Yes. You pick the privacy in the node. TikTok only lets apps post publicly from a public TikTok account, so a private account&rsquo;s posts fail with a message saying so. Instagram needs a professional (Business or Creator) account linked to a Facebook Page: that&rsquo;s Instagram&rsquo;s rule for every app.</p>
+          </details>
+          <details>
+            <summary>Does it work with self-hosted n8n?</summary>
+            <p>Yes. Install the community node <code>n8n-nodes-postfalcon</code> under Settings &rarr; Community Nodes. On n8n Cloud it&rsquo;s verified, so it&rsquo;s already in the node list.</p>
+          </details>
+          <details>
+            <summary>Which other platforms can I post to?</summary>
+            <p><%= platformNames %>. X (formerly Twitter) isn&rsquo;t included: its API isn&rsquo;t free.</p>
+          </details>
+          <details>
+            <summary>Can Claude or ChatGPT post instead of n8n?</summary>
+            <p>Yes. <%= siteName %> has an MCP server and a REST API, so Claude, ChatGPT or any agent can schedule posts with the same accounts. See the <a href="/api-docs">API &amp; MCP docs</a>.</p>
+          </details>
+          <details>
+            <summary>What does it cost?</summary>
+            <p>Plans start at $<%= lowestPrice %> a month, after a 7-day free trial that needs no card. Cancel anytime. Details on the <a href="/pricing">pricing page</a>.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="home-final">
+      <h2>Let your workflow do the posting.</h2>
+      <a href="/pricing" class="home-btn home-btn-primary home-btn-lg">Start your free trial</a>
+    </section>
+  </main>
+
+  <footer class="landing-footer">
+    <span>&copy; <%= new Date().getFullYear() %> Postfalcon<% if (operatorName) { %> &middot; operated by <%= operatorName %><% if (operatorAbn) { %> (ABN <%= operatorAbn %>)<% } %><% } %></span>
+    <a href="/pricing">Pricing</a>
+    <a href="/api-docs">API docs</a>
+    <a href="https://github.com/postfalcon/postfalcon">Source code</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+    <a href="/login">Log in</a>
+    <a href="/signup">Sign up</a>
+  </footer>
+</div>
+<%- include('partials/analytics') %>
+</body>
+</html>

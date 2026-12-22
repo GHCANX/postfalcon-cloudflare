@@ -61,6 +61,7 @@ attaches it. A photo pasted into the chat can't be passed on, because Claude has
 - The **title** is up to 100 characters. If you don't give one, the start of the post text is used. The post text becomes the **description** (up to 5,000 bytes; YouTube refuses the characters `<` and `>`).
 - Visibility is **public, unlisted or private**. With none chosen, Postfalcon uploads as **private**, so nothing goes live by mistake.
 - You can mark a video as **made for kids**, which YouTube requires you to declare.
+- **Custom thumbnail:** give a link to an image as well as the video and it becomes the thumbnail (resized to 1280×720). YouTube only allows this on phone-verified channels; otherwise the video still goes out with YouTube's automatic thumbnail.
 
 ## If something goes wrong
 

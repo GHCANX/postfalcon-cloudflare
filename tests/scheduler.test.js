@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pool } from '../db/pool.js';
 import { processDuePosts, refreshPostMetrics, refreshStoredPlatformData, tickDuePosts } from '../scheduler.js';
 import { uploadDir } from '../middleware/upload.js';
+import sharp from 'sharp';
 
 function jsonResponse(body, status = 200) {
   return {
@@ -905,6 +906,76 @@ describe('scheduler', () => {
 
     expect(meta.snippet.description).toBe('Settings › Community nodes ‹here›');
     await fs.unlink(path.join(uploadDir, filename)).catch(() => {});
+  });
+
+  async function youtubeVideoWithImage(email) {
+    const userId = await createUser(email);
+    const accountId = await createVideoAccount(userId, 'youtube');
+    const video = `test-${crypto.randomUUID()}.mp4`;
+    const image = `test-${crypto.randomUUID()}.png`;
+    await fs.writeFile(path.join(uploadDir, video), 'fake-video-bytes');
+    const png = await sharp({ create: { width: 1920, height: 1080, channels: 3, background: '#6d4dff' } }).png().toBuffer();
+    await fs.writeFile(path.join(uploadDir, image), png);
+    const postId = await createScheduledPost(userId, accountId, 'video with a thumbnail');
+    await createPostMedia(postId, { url: `${process.env.BASE_URL}/uploads/${video}`, mediaType: 'video', position: 0 });
+    await createPostMedia(postId, { url: `${process.env.BASE_URL}/uploads/${image}`, mediaType: 'image', position: 1 });
+    return { postId, files: [video, image] };
+  }
+
+  it('sets an image attached to a YouTube video as its custom thumbnail', async () => {
+    const { postId, files } = await youtubeVideoWithImage('yt-thumb@example.com');
+    let thumb;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, options) => {
+        const u = String(url);
+        if (u.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+          return { ok: true, status: 200, headers: { get: () => 'https://upload.googleapis.com/resume/thumb' } };
+        }
+        if (u === 'https://upload.googleapis.com/resume/thumb') return jsonResponse({ id: 'yt-vid-t' });
+        if (u.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=yt-vid-t')) {
+          thumb = options;
+          return jsonResponse({ items: [] });
+        }
+        if (u.includes('/youtube/v3/videos?part=statistics')) return jsonResponse({ items: [] });
+        throw new Error(`unexpected fetch: ${u}`);
+      })
+    );
+
+    await processDuePosts();
+
+    expect(thumb.headers['Content-Type']).toBe('image/jpeg');
+    expect(thumb.headers.Authorization).toBe('Bearer valid-token');
+    const meta = await sharp(thumb.body).metadata();
+    expect(meta).toMatchObject({ format: 'jpeg', width: 1280, height: 720 });
+    const { rows } = await pool.query('SELECT status, platform_post_id FROM posts WHERE id = $1', [postId]);
+    expect(rows[0]).toEqual({ status: 'posted', platform_post_id: 'yt-vid-t' });
+    await Promise.all(files.map((f) => fs.unlink(path.join(uploadDir, f)).catch(() => {})));
+  });
+
+  it('still marks a YouTube video posted when YouTube refuses the thumbnail', async () => {
+    const { postId, files } = await youtubeVideoWithImage('yt-thumb-refused@example.com');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => {
+        const u = String(url);
+        if (u.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+          return { ok: true, status: 200, headers: { get: () => 'https://upload.googleapis.com/resume/thumb2' } };
+        }
+        if (u === 'https://upload.googleapis.com/resume/thumb2') return jsonResponse({ id: 'yt-vid-t2' });
+        if (u.includes('/thumbnails/set')) {
+          return { ok: false, status: 403, text: async () => 'The authenticated user doesnt have permissions to upload and set custom video thumbnails.' };
+        }
+        if (u.includes('/youtube/v3/videos?part=statistics')) return jsonResponse({ items: [] });
+        throw new Error(`unexpected fetch: ${u}`);
+      })
+    );
+
+    await processDuePosts();
+
+    const { rows } = await pool.query('SELECT status, platform_post_id FROM posts WHERE id = $1', [postId]);
+    expect(rows[0]).toEqual({ status: 'posted', platform_post_id: 'yt-vid-t2' });
+    await Promise.all(files.map((f) => fs.unlink(path.join(uploadDir, f)).catch(() => {})));
   });
 
   it('fails a YouTube post that has no video', async () => {

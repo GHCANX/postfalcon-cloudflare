@@ -94,7 +94,9 @@ lib/platforms.js     The platform registry — the ONE place a social platform i
                      social_accounts.metadata). With none set, the adapter posts SELF_ONLY, interactions
                      off. YouTube works the same way: a composer panel (title, visibility with no
                      default, made-for-kids) -> youtube_options -> posts.platform_options.youtube,
-                     defaulting to private. YouTube's Developer Policies also drive two more optional
+                     defaulting to private; an image attached beside the video is set as its custom thumbnail
+                     (thumbnails.set, covered by the youtube.upload scope; a refusal is logged, the post still counts as
+                     posted). YouTube's Developer Policies also drive two more optional
                      adapter exports: refreshStoredData(account), run daily by scheduler.js's
                      refreshStoredPlatformData() to refresh (or, on invalid_grant, delete) stored API
                      data beyond refreshPostMetrics()'s 30-day window, and revoke(account), called by

@@ -203,6 +203,11 @@ postRoutes.post("/", async (context) => {
     else if (repeatUntil <= now) errors.push({ path: "repeat_until", message: "must be in the future" });
   }
 
+  // The Docker app can download media from links (media_urls); the Worker can't yet, so say so
+  // rather than create the post without its media.
+  if (body.media_urls !== undefined) {
+    errors.push({ path: "media_urls", message: "not supported on this instance: upload the file to /api/v1/media and pass media_ids" });
+  }
   let mediaIds: number[] = [];
   if (body.media_ids !== undefined) {
     const parsed = positiveIntegerList(body.media_ids, MAX_MEDIA_PER_POST);

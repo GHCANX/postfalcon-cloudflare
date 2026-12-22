@@ -1,5 +1,5 @@
 import { freshAccessToken } from "../lib/oauth-refresh";
-import { type PlatformAdapter, PublishError, failPreStep, preStepFetch, readFetch, retryAfter, statusKind } from "./types";
+import { type PlatformAdapter, type PublishPost, PublishError, failPreStep, preStepFetch, readFetch, retryAfter, statusKind } from "./types";
 
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const API = "https://www.googleapis.com/youtube/v3";
@@ -22,6 +22,35 @@ export function googleRefreshRequest(env: Env) {
 // YouTube rejects '<' and '>' in titles and caps them at 100 characters.
 function cleanTitle(text: string): string {
   return text.replace(/[<>]/g, "").trim().slice(0, 100) || "Untitled";
+}
+
+// thumbnails.set takes JPEG or PNG up to 2 MB. The Docker app resizes and re-encodes with sharp,
+// which Workers can't run, so here an image that already fits is sent as is and any other is skipped.
+const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
+const THUMBNAIL_TYPES = new Set(["image/jpeg", "image/png"]);
+
+/**
+ * An image attached beside the video becomes its custom thumbnail. The video is already
+ * published, so nothing here may fail the post: a refused thumbnail (most often a channel that
+ * isn't phone-verified), an unsupported image or a spent R2 read budget is logged and skipped.
+ */
+async function setThumbnail(token: string, videoId: string, media: PublishPost["media"]): Promise<void> {
+  const image = media.find((item) => item.contentType.startsWith("image/"));
+  if (!image) return;
+  if (!THUMBNAIL_TYPES.has(image.contentType) || image.size > THUMBNAIL_MAX_BYTES) {
+    console.warn(`youtube thumbnail skipped for ${videoId}: needs a JPEG or PNG up to 2 MB (got ${image.contentType}, ${image.size} bytes)`);
+    return;
+  }
+  try {
+    const bytes = await image.read();
+    const response = await readFetch(
+      `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}&uploadType=media`,
+      { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": image.contentType }, body: bytes },
+    );
+    if (!response.ok) console.warn(`youtube thumbnail not set for ${videoId} (${response.status}): ${(await response.text().catch(() => "")).slice(0, 300)}`);
+  } catch (error) {
+    console.warn(`youtube thumbnail not set for ${videoId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 export const youtube: PlatformAdapter = {
@@ -98,6 +127,7 @@ export const youtube: PlatformAdapter = {
       }
       const data = (await response.json().catch(() => ({}))) as { id?: string };
       if (!data.id) throw new PublishError("ambiguous", "YouTube accepted the upload but returned no video id");
+      await setThumbnail(token, data.id, post.media);
       return data.id;
     }
     throw new PublishError("transient", "YouTube upload ended without completing");

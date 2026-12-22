@@ -73,7 +73,9 @@ lib/platforms.js     The platform registry — the ONE place a social platform i
                      social_accounts.metadata). With none set, the adapter posts SELF_ONLY, interactions
                      off. YouTube works the same way: a composer panel (title, visibility with no
                      default, made-for-kids) -> youtube_options -> posts.platform_options.youtube,
-                     defaulting to private. YouTube's Developer Policies also drive two more optional
+                     defaulting to private; an image attached beside the video is set as its custom thumbnail
+                     (thumbnails.set, covered by the youtube.upload scope; a refusal is logged, the post still counts as
+                     posted). YouTube's Developer Policies also drive two more optional
                      adapter exports: refreshStoredData(account), run daily by scheduler.js's
                      refreshStoredPlatformData() to refresh (or, on invalid_grant, delete) stored API
                      data beyond refreshPostMetrics()'s 30-day window, and revoke(account), called by
@@ -104,7 +106,9 @@ lib/platforms.js     The platform registry — the ONE place a social platform i
                      publish() tries the other boards, then creates one, saves what worked and
                      records refused ids in metadata.unusable_board_ids. Always needs an image —
                      there's no text-only Pin. LinkedIn posts to the user's
-                     personal profile (not a Company Page) and is text-only for now; its access
+                     personal profile (not a Company Page): text, 1-20 images (uploaded via the
+                     Images API, WebP/HEIC converted to JPEG) or one video (Videos API, multi-part
+                     upload + finalize, then waits for AVAILABLE); its access
                      token has no refresh_token for standard apps, so it just expires (~60 days)
                      and surfaces as a normal failed-post error until reconnected.
 routes/              One file per resource, mounted in app.js. requireAuth applied at app.use() level,
@@ -149,6 +153,12 @@ lib/                 passport strategy, mailer (real SMTP via nodemailer, falls 
                      bucket when S3_BUCKET is set — routes/uploads.js then streams /uploads/<name>
                      from it, so media URLs never change; always go through readMedia/copyMedia/
                      deleteMedia/storeUploadedFile rather than touching uploadDir directly),
+                     remoteMedia.js (fetchRemoteMedia: POST /api/v1/posts' `media_urls` — downloads public
+                     image/video links (Drive/Dropbox share links rewritten) into storage, SSRF-guarded: http(s)
+                     only, every resolved address must be public, checked inside the socket's own lookup so DNS
+                     rebinding can't bypass it, redirects re-checked, 200MB cap; REMOTE_MEDIA_ALLOW_PRIVATE=true
+                     lifts the address check. It's how the MCP create_post tool attaches media, since a
+                     connector can't receive a chat attachment),
                      imageFit.js (fitForInstagram: centres a photo outside Instagram's 4:5–1.91:1 on a
                      blurred copy of itself and converts to JPEG, via `sharp` — the Instagram adapter
                      publishes that temporary copy instead of the original and deletes it afterwards),

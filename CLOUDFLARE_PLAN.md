@@ -1177,3 +1177,21 @@ and the database went from 7.3 MB to 0.47 MB. The four new indexes exist and
 `idx_worker_job_runs_job_started` is gone. Still needed: `npm run
 deploy:staging`, which the connector can't do (no Worker upload). Until then
 the old code keeps adding one `worker_job_runs` row a minute.
+
+### 2026-12-22: upstream merge, adapted for the Worker
+
+Merged upstream `postfalcon/postfalcon` main (six commits since the Dec 17
+merge). For the Worker:
+- LinkedIn adapter now posts images (JPEG, PNG or GIF, up to 20) and one video,
+  uploaded before the final create (pre-steps, safe to retry); video parts are
+  read from R2 by range. Other image types are refused: no sharp on Workers.
+- YouTube adapter sets an image attached beside the video as its thumbnail when
+  it is a JPEG or PNG up to 2 MB; anything else, or a refusal, is logged and
+  never fails the already-published video.
+- `media_urls` (upstream's download-media-from-links) is refused with a 400 on
+  the Worker instead of silently creating a post without its media.
+- Settings hides the "Connected apps" list (`/api/oauth/apps` is Docker-only;
+  the Worker's `/mcp` takes Bearer tokens only) via `overrides/append/settings.js`.
+- Workflow suffix bumped `-v15` → `-v16` (adapters are bundled into the
+  definition). Checked: `scripts/adapters.test.ts` (all checks pass, run with
+  Node's `--experimental-transform-types`).

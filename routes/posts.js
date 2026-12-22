@@ -7,6 +7,7 @@ import { validate } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { uploadMedia } from '../middleware/upload.js';
 import { storeUploadedFiles, copyMedia, deleteMedia, mediaUrl } from '../lib/storage.js';
+import { fetchRemoteMedia } from '../lib/remoteMedia.js';
 import { logProductEvent } from '../lib/activityLog.js';
 import { enforceScheduledPostLimit } from '../middleware/planLimit.js';
 import { planHasCapability } from '../lib/billing.js';
@@ -52,6 +53,23 @@ function jsonOptions(schema) {
     }, schema)
     .optional();
 }
+
+// Links to images/videos Postfalcon downloads and attaches (lib/remoteMedia.js), for callers that
+// can't upload a file: the MCP connector, simple scripts. A JSON array, a JSON string of one in
+// multipart, a repeated multipart field, or a single URL.
+const mediaUrls = z
+  .preprocess((v) => {
+    if (typeof v !== 'string') return v;
+    if (v.trim().startsWith('[')) {
+      try {
+        return JSON.parse(v);
+      } catch {
+        return v;
+      }
+    }
+    return [v];
+  }, z.array(z.string().url().max(2000)).max(MAX_MEDIA_PER_POST))
+  .optional();
 
 const TIKTOK_PRIVACY_LEVELS = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
 
@@ -105,6 +123,7 @@ const createPostSchema = z
     repeat_interval: z.enum(REPEAT_INTERVALS).optional(),
     repeat_until: z.string().datetime().optional().refine(futureDateRefinement, futureDateMessage),
     alt_texts: z.string().optional(),
+    media_urls: mediaUrls,
     publish_now: publishNow,
     tiktok_options: tiktokOptions,
     youtube_options: youtubeOptions,
@@ -229,6 +248,7 @@ router.post(
       repeat_interval,
       repeat_until,
       alt_texts,
+      media_urls,
     } = req.body;
 
     const requestedIds = [...new Set(social_account_ids ?? [social_account_id])];
@@ -263,7 +283,20 @@ router.post(
     const status = scheduled_for ? 'scheduled' : 'draft';
     const groupId = targetIds.length > 1 ? crypto.randomUUID() : null;
     const files = req.files || [];
+    if (files.length + (media_urls?.length ?? 0) > MAX_MEDIA_PER_POST) {
+      return res.status(400).json({ error: `at most ${MAX_MEDIA_PER_POST} media files per post` });
+    }
     await storeUploadedFiles(files);
+    // Linked media goes after any uploaded files, in the order given. All or nothing: if one link
+    // fails, the ones already downloaded are removed and the post isn't created.
+    const fetched = [];
+    try {
+      for (const u of media_urls ?? []) fetched.push(await fetchRemoteMedia(u));
+    } catch (err) {
+      await Promise.all([...files.map((f) => f.filename), ...fetched.map((f) => f.filename)].map((n) => deleteMedia(n).catch(() => {})));
+      throw err;
+    }
+    files.push(...fetched);
     const baseMedia = files.map((file, i) => ({
       url: mediaUrl(file.filename),
       media_type: file.mimetype.startsWith('video/') ? 'video' : 'image',

@@ -90,6 +90,18 @@
     </section>
 
     <section class="api-docs-section">
+      <h2>Media by link</h2>
+      <p>
+        Instead of uploading files as <code>media</code>, pass <code>media_urls</code>: a JSON array of up
+        to 10 public links to images or a video (a JSON string or repeated field in a multipart request).
+        Postfalcon downloads each file and attaches it in order, after any uploaded files. Google Drive and
+        Dropbox share links work if they're shared with anyone who has the link. Each file must be an image
+        (JPEG, PNG, WebP, GIF) or video (MP4, MOV, WebM) under 200MB. If any link fails, the post isn't
+        created and the response is <code>400</code> with the reason.
+      </p>
+    </section>
+
+    <section class="api-docs-section">
       <h2>Repeated posts</h2>
       <p>
         Add <code>repeat_interval</code> (<code>daily</code>, <code>weekly</code>, or <code>monthly</code>)
@@ -126,6 +138,12 @@
         100 characters of the content are used, and without a <code>privacy_status</code> the video
         uploads as <code>private</code>. Like <code>tiktok_options</code>, it only applies to the
         YouTube channels of a cross-post.
+      </p>
+      <p>
+        <strong>Custom thumbnail:</strong> attach an image as well as the video (an upload or a
+        <code>media_urls</code> link) and it becomes the video's thumbnail, resized to 1280&times;720.
+        YouTube only allows custom thumbnails on phone-verified channels; if it refuses, the video
+        still publishes with YouTube's automatic thumbnail.
       </p>
     </section>
 

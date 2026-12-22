@@ -3,7 +3,7 @@
 //     --outfile=/tmp/adapters.test.mjs && node /tmp/adapters.test.mjs
 // Adapters call the global fetch, so the stub below records every request.
 import { facebook } from "../src/platforms/facebook";
-import { linkedin } from "../src/platforms/linkedin";
+import { linkedin, timing as linkedinTiming } from "../src/platforms/linkedin";
 import { pinterest } from "../src/platforms/pinterest";
 import { threads } from "../src/platforms/threads";
 import { tiktok } from "../src/platforms/tiktok";
@@ -233,9 +233,58 @@ const base = (over: Partial<PublishPost>): PublishPost => ({ ...makePost([]), en
   check("linkedin id from x-restli-id", id === "urn:li:share:7");
   check("linkedin escapes markup but keeps hashtags", body(requests[0]).commentary === "Hi \\(you\\) #tag \\@me", JSON.stringify(body(requests[0]).commentary));
   check("linkedin author urn", body(requests[0]).author === "urn:li:person:abc");
+
+  // Images: initializeUpload -> PUT bytes -> the post references the image URNs.
+  reset();
+  let imageCount = 0;
+  handler = (url) => {
+    if (url === "https://api.linkedin.com/rest/images?action=initializeUpload") {
+      imageCount += 1;
+      return jsonResponse({ value: { uploadUrl: `https://li-upload.example/img${imageCount}`, image: `urn:li:image:${imageCount}` } });
+    }
+    if (url.startsWith("https://li-upload.example/img")) return new Response(null, { status: 201 });
+    if (url === "https://api.linkedin.com/rest/posts") return new Response(null, { status: 201, headers: { "x-restli-id": "urn:li:share:8" } });
+    return null;
+  };
+  await linkedin.publish(base({ externalAccountId: "abc", media: [{ ...jpeg("a.jpg"), altText: "a cat" }] }));
+  const single = body(requests.find((r) => r.url === "https://api.linkedin.com/rest/posts"));
+  check("linkedin one image goes in content.media with alt text", single.content?.media?.id === "urn:li:image:1" && single.content.media.altText === "a cat", JSON.stringify(single.content));
+  check("linkedin image owner is the member", body(requests[0]).initializeUploadRequest.owner === "urn:li:person:abc");
+  reset();
+  imageCount = 0;
+  await linkedin.publish(base({ externalAccountId: "abc", media: [jpeg("a.jpg"), { ...jpeg("b.png"), contentType: "image/png" }] }));
+  const multi = body(requests.find((r) => r.url === "https://api.linkedin.com/rest/posts"));
+  check("linkedin two images go in content.multiImage", multi.content?.multiImage?.images?.map((i: { id: string }) => i.id).join() === "urn:li:image:1,urn:li:image:2", JSON.stringify(multi.content));
+  reset();
   let refused = "";
-  await linkedin.publish(base({ externalAccountId: "abc", media: [jpeg("a.jpg")] })).catch((error: { kind?: string }) => { refused = error.kind ?? ""; });
-  check("linkedin media is rejected, not retried", refused === "rejected");
+  await linkedin.publish(base({ externalAccountId: "abc", media: [{ ...jpeg("a.webp"), contentType: "image/webp" }] })).catch((error: { kind?: string }) => { refused = error.kind ?? ""; });
+  check("linkedin WebP is rejected before any upload", refused === "rejected" && requests.length === 0);
+  refused = "";
+  await linkedin.publish(base({ externalAccountId: "abc", media: [makeMedia(MIB), jpeg("a.jpg")] })).catch((error: { kind?: string }) => { refused = error.kind ?? ""; });
+  check("linkedin video plus image is rejected", refused === "rejected");
+
+  // Video: initializeUpload with parts -> PUT each range -> finalize -> status -> post.
+  reset();
+  linkedinTiming.videoPollMs = 0;
+  const size = 6 * MIB;
+  handler = (url) => {
+    if (url === "https://api.linkedin.com/rest/videos?action=initializeUpload") {
+      return jsonResponse({ value: { video: "urn:li:video:9", uploadToken: "tok", uploadInstructions: [
+        { uploadUrl: "https://li-upload.example/v1", firstByte: 0, lastByte: 4 * MIB - 1 },
+        { uploadUrl: "https://li-upload.example/v2", firstByte: 4 * MIB, lastByte: size - 1 },
+      ] } });
+    }
+    if (url.startsWith("https://li-upload.example/v")) return new Response(null, { status: 200, headers: { etag: url.endsWith("1") ? "e1" : "e2" } });
+    if (url === "https://api.linkedin.com/rest/videos?action=finalizeUpload") return new Response(null, { status: 200 });
+    if (url.startsWith("https://api.linkedin.com/rest/videos/")) return jsonResponse({ status: "AVAILABLE" });
+    if (url === "https://api.linkedin.com/rest/posts") return new Response(null, { status: 201, headers: { "x-restli-id": "urn:li:share:9" } });
+    return null;
+  };
+  const video = makeMedia(size);
+  check("linkedin video post id", (await linkedin.publish(base({ externalAccountId: "abc", media: [video] }))) === "urn:li:share:9");
+  const finalize = body(requests.find((r) => r.url.endsWith("finalizeUpload")));
+  check("linkedin video parts read by range and finalized with etags", rangeReads.map((r) => `${r.offset}+${r.length}`).join() === `0+${4 * MIB},${4 * MIB}+${2 * MIB}` && video.readCalls === 0 && finalize.finalizeUploadRequest.uploadedPartIds.join() === "e1,e2", JSON.stringify(rangeReads));
+  check("linkedin video goes in content.media", body(requests.find((r) => r.url === "https://api.linkedin.com/rest/posts")).content?.media?.id === "urn:li:video:9");
 }
 
 // Pinterest: a refused board falls through to another and the account remembers it.
@@ -294,6 +343,21 @@ const base = (over: Partial<PublishPost>): PublishPost => ({ ...makePost([]), en
   reset();
   await youtube.publish(base({ media: [makeMedia(1 * MIB)] }));
   check("youtube default visibility is private", body(requests.find((r) => r.url.startsWith("https://www.googleapis.com/upload"))).status.privacyStatus === "private");
+  // An image beside the video becomes its thumbnail; a failed or unsupported one never fails the post.
+  const thumbHandler = handler;
+  let thumbStatus = 200;
+  handler = (url, init) => (url.startsWith("https://www.googleapis.com/upload/youtube/v3/thumbnails/set") ? new Response(thumbStatus === 200 ? "{}" : "nope", { status: thumbStatus }) : thumbHandler!(url, init));
+  reset();
+  check("youtube with thumbnail still returns the video id", (await youtube.publish(base({ media: [makeMedia(1 * MIB), jpeg("thumb.jpg")] }))) === "yt-1");
+  const thumb = requests.find((r) => r.url.includes("/thumbnails/set"));
+  check("youtube thumbnail set for the new video", thumb?.url.includes("videoId=yt-1") === true && thumb.headers["content-type"] === "image/jpeg", thumb?.url ?? "no request");
+  reset();
+  thumbStatus = 403;
+  check("youtube refused thumbnail doesn't fail the post", (await youtube.publish(base({ media: [makeMedia(1 * MIB), jpeg("thumb.jpg")] }))) === "yt-1");
+  reset();
+  await youtube.publish(base({ media: [makeMedia(1 * MIB), { ...jpeg("thumb.webp"), contentType: "image/webp" }] }));
+  check("youtube WebP thumbnail is skipped", !requests.some((r) => r.url.includes("/thumbnails/set")));
+  handler = thumbHandler;
   handler = () => jsonResponse({ items: [{ statistics: { viewCount: "100", likeCount: "7", commentCount: "2" } }] });
   const metrics = await youtube.fetchMetrics!({ platformPostId: "yt-1", accessToken: "t", refreshToken: null, tokenExpiresAt: NOW() + 3600, saveTokens: async () => {}, env: ENV, externalAccountId: null, metadata: {} });
   check("youtube metrics", metrics?.views === 100 && metrics.likes === 7 && metrics.comments === 2 && metrics.shares === null);

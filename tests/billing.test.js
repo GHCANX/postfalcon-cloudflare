@@ -623,6 +623,35 @@ describe('sign-up page wording', () => {
   });
 });
 
+describe('/n8n landing page', () => {
+  it('renders on the hosted site, lists it in the sitemap and echoes a valid promo code', async () => {
+    const res = await request(app).get('/n8n?code=ed20');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Post to TikTok, Instagram and YouTube from n8n.');
+    expect(res.text).toContain('<strong>ED20</strong>');
+    expect(res.text).toContain('href="/pricing"');
+    expect((await request(app).get('/sitemap.xml')).text).toContain('/n8n</loc>');
+  });
+
+  it('ignores a malformed code', async () => {
+    const res = await request(app).get('/n8n?code=%3Cscript%3E');
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain('Your code');
+    expect(res.text).not.toContain('<script>');
+  });
+
+  it('is not served or listed by a self-hosted instance', async () => {
+    const savedKey = process.env.STRIPE_SECRET_KEY;
+    delete process.env.STRIPE_SECRET_KEY;
+    try {
+      expect((await request(app).get('/n8n')).status).toBe(404);
+      expect((await request(app).get('/sitemap.xml')).text).not.toContain('/n8n</loc>');
+    } finally {
+      process.env.STRIPE_SECRET_KEY = savedKey;
+    }
+  });
+});
+
 describe('deleting an account with a subscription', () => {
   it('cancels the running subscriptions before deleting the account', async () => {
     const { client, userId } = await loginNewUser();

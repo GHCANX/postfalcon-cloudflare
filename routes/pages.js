@@ -93,6 +93,25 @@ router.get('/', (req, res) => {
   res.render('landing', { livePlatforms: platforms, platformNames, plans: PLANS, loggedIn: false });
 });
 
+// Landing page for sponsored-video traffic from n8n creators. Hosted only: it says Postfalcon
+// already holds TikTok/Meta/Google approval, which is true of postfalcon.co's developer apps, not
+// of a self-hoster's own. ?code= (a creator's promo code) is echoed back so viewers know to enter
+// it at Checkout, where allow_promotion_codes takes it.
+const PROMO_CODE = /^[A-Za-z0-9]{3,30}$/;
+
+router.get('/n8n', (req, res, next) => {
+  if (selfHosted() || !res.locals.publicSite) return next();
+  const names = livePlatforms().map((p) => p.label);
+  const platformNames = names.length > 1 ? `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}` : names.join('');
+  const code = typeof req.query.code === 'string' && PROMO_CODE.test(req.query.code) ? req.query.code.toUpperCase() : null;
+  res.render('n8n', {
+    platformNames,
+    promoCode: code,
+    lowestPrice: Math.min(...Object.values(PLANS).map((p) => p.priceUsd).filter((n) => n > 0)),
+    loggedIn: req.isAuthenticated(),
+  });
+});
+
 router.get('/api-docs', (req, res) => {
   res.render('api-docs', { loggedIn: req.isAuthenticated() });
 });
@@ -212,7 +231,9 @@ router.get(
   asyncHandler(async (req, res) => {
     const blogEnabled = res.locals.blogEnabled;
     const posts = blogEnabled ? await listPosts() : [];
-    const pages = res.locals.publicSite ? STATIC_PAGES : STATIC_PAGES.filter((p) => p !== '/' && p !== '/pricing');
+    const pages = res.locals.publicSite
+      ? [...STATIC_PAGES, ...(selfHosted() ? [] : ['/n8n'])]
+      : STATIC_PAGES.filter((p) => p !== '/' && p !== '/pricing');
     const base = process.env.BASE_URL;
     const urls = [
       ...pages.map((loc) => ({ loc, lastmod: null })),

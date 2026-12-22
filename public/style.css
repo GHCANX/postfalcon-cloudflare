@@ -3716,6 +3716,142 @@ body.dark-canvas .auth-split .auth-card {
   margin: 0 auto;
 }
 
+/* ---- /n8n: landing page for sponsored-video traffic (views/n8n.ejs) ---- */
+/* Its headline is longer than the home page's, so it's smaller and its first line may wrap. */
+.home-hero h1.n8n-h1 {
+  font-size: clamp(2rem, 5.4vw, 3.9rem);
+}
+
+.n8n-h1 .home-line {
+  white-space: normal;
+  margin-bottom: 0.08em;
+}
+
+.n8n-code {
+  display: inline-block;
+  margin: 0 0 var(--space-5);
+  padding: var(--space-2) var(--space-4);
+  border: 1px dashed var(--accent);
+  border-radius: 999px;
+  color: var(--home-on-ink);
+  font-size: 0.95rem;
+}
+
+.n8n-code strong {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: 0.04em;
+}
+
+.n8n-pains {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-4);
+}
+
+.n8n-pain,
+.n8n-guide {
+  padding: var(--space-5);
+  border: 1px solid var(--home-ink-border);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.n8n-pain h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  font-size: var(--home-fs-h3);
+  color: var(--home-on-ink);
+}
+
+.n8n-pain h3 svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
+.n8n-pain p,
+.n8n-guide span {
+  margin: 0;
+  color: var(--home-on-ink-dim);
+  line-height: 1.6;
+}
+
+.n8n-pains-after {
+  margin: var(--space-5) 0 0;
+  color: var(--home-on-ink);
+  font-weight: 600;
+}
+
+.n8n-node {
+  margin: 0;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: 0.85rem;
+}
+
+.n8n-node div {
+  display: grid;
+  grid-template-columns: 11em 1fr;
+  gap: var(--space-3);
+}
+
+.n8n-node dt {
+  color: #8b8f9b;
+}
+
+.n8n-node dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--home-on-ink);
+}
+
+.n8n-node-out {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--home-ink-border);
+  color: #4ade80;
+  font-size: 0.85rem;
+}
+
+.n8n-guides {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-4);
+}
+
+.n8n-guide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  text-decoration: none;
+}
+
+.n8n-guide strong {
+  color: var(--home-on-ink);
+}
+
+.n8n-guide:hover {
+  border-color: var(--accent);
+}
+
+@media (max-width: 800px) {
+  .n8n-pains,
+  .n8n-guides {
+    grid-template-columns: 1fr;
+  }
+
+  .n8n-node div {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+
 /* ---- FAQ ---- */
 .home-faq .home-faq-list {
   max-width: 720px;

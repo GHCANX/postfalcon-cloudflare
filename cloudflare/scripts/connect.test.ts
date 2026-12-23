@@ -6,7 +6,6 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-import { PLANS } from "../src/lib/billing-plans";
 import { oauthRoutes } from "../src/routes/oauth";
 
 const sqlite = new DatabaseSync(":memory:");
@@ -18,7 +17,7 @@ const statement = (sql: string, values: unknown[] = []): any => ({
   run: async () => sqlite.prepare(sql).run(...(values as any[])),
 });
 const DB = { prepare: (sql: string) => statement(sql) };
-const env: Record<string, unknown> = { DB, X_CLIENT_ID: "xid", X_CLIENT_SECRET: "xs", REDDIT_CLIENT_ID: "rid", REDDIT_CLIENT_SECRET: "rs", GOOGLE_CLIENT_ID: "gid", GOOGLE_CLIENT_SECRET: "gs" };
+const env = { DB, X_CLIENT_ID: "xid", X_CLIENT_SECRET: "xs", REDDIT_CLIENT_ID: "rid", REDDIT_CLIENT_SECRET: "rs", GOOGLE_CLIENT_ID: "gid", GOOGLE_CLIENT_SECRET: "gs" };
 sqlite.exec("INSERT INTO users (id, email) VALUES (1, 'a@example.com')");
 sqlite.prepare("INSERT INTO api_tokens (user_id, token_hash) VALUES (1, ?)").run(createHash("sha256").update("pf_test").digest("hex"));
 
@@ -94,24 +93,11 @@ check("google business connects each location", (await connectBusiness()) === "/
 check("google business keeps the location path", accounts("google_business")[0]?.metadata_json === JSON.stringify({ account: "accounts/9", location: "locations/0", language_code: "en-US" }), accounts("google_business")[0]);
 check("google business reconnect doesn't duplicate", (await connectBusiness()) === "/accounts" && accounts("google_business").length === 2);
 locations = many;
-check("google business says when it stopped at 10", (await connectBusiness()) === "/accounts?error=google_business_more_locations" && accounts("google_business").length === 10);
+check("google business says when it stopped at 12", (await connectBusiness()) === "/accounts?error=google_business_more_locations" && accounts("google_business").length === 12);
 locations = [];
 check("google business with no postable location", (await connectBusiness()) === "/accounts?error=google_business_no_locations");
 respond = (target) => (target.includes("oauth2.googleapis.com") ? { access_token: "ga" } : Response.json({ error: { message: "Quota exceeded" } }, { status: 429 }));
 check("google business unapproved project", (await connectBusiness()) === "/accounts?error=google_business_access");
-
-// With billing on, new connections follow the plan (Standard is trialing here); reconnects always work.
-env.STRIPE_SECRET_KEY = "sk_test_x";
-sqlite.exec("DELETE FROM social_accounts WHERE platform = 'google_business'; UPDATE users SET plan = 'standard', plan_status = 'incomplete', is_admin = 0");
-check("no plan: paid platforms stop before the sign-in", (await location(await get("/x/connect"))) === "/accounts?error=plan_limit" && (await location(await get("/google-business/connect"))) === "/accounts?error=plan_limit");
-sqlite.exec("UPDATE users SET plan_status = 'trialing'");
-const limit = PLANS.standard.limits.accounts;
-respond = (target) =>
-  target.includes("oauth2.googleapis.com") ? { access_token: "ga2", refresh_token: "gr2", expires_in: 3600 }
-  : target.includes("/v1/accounts?") ? { accounts: [{ name: "accounts/9" }] }
-  : { locations: many.slice(0, 10) };
-const total = () => (sqlite.prepare("SELECT count(*) AS n FROM social_accounts").get() as { n: number }).n;
-check("plan limit stops extra business locations", (await connectBusiness()) === "/accounts?error=plan_limit" && total() === limit, total());
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

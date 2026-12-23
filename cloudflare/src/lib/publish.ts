@@ -1,6 +1,5 @@
 import { ADAPTERS } from "../platforms";
 import { isPlatformPaused, workerPlatform } from "./platform-settings";
-import { canUsePlatform } from "./billing";
 import { recordServerError } from "./error-log";
 import { PublishError, type PublishFailureKind, type PublishMedia, type PublishPost } from "../platforms/types";
 import type { ClaimedPost } from "./delivery";
@@ -19,8 +18,6 @@ type PublishRow = {
   token_expires_at: number | null;
   external_account_id: string | null;
   metadata_json: string;
-  plan_status: string;
-  is_admin: number;
 };
 
 /** Largest file read whole into memory. */
@@ -56,9 +53,8 @@ export async function publishClaimedPost(env: Env, claim: ClaimedPost): Promise<
       `SELECT posts.id, posts.scheduled_for, posts.content, posts.platform_options_json, posts.social_account_id,
               social_accounts.platform, social_accounts.access_token, social_accounts.refresh_token,
               social_accounts.token_expires_at, social_accounts.external_account_id,
-              social_accounts.metadata_json, users.plan_status, users.is_admin
+              social_accounts.metadata_json
          FROM posts JOIN social_accounts ON social_accounts.id = posts.social_account_id
-         JOIN users ON users.id = posts.user_id
         WHERE posts.id = ?`,
     )
     .bind(claim.postId)
@@ -67,11 +63,6 @@ export async function publishClaimedPost(env: Env, claim: ClaimedPost): Promise<
 
   const adapter = ADAPTERS[row.platform];
   if (!adapter) return { kind: "no_adapter", platform: row.platform };
-  // Queued (or repeating) before a trial or subscription lapsed: fail rather than
-  // publish for free. Nothing was sent, so it can be retried after reactivating.
-  if (!canUsePlatform(env, { isAdmin: row.is_admin === 1, planStatus: row.plan_status }, row.platform)) {
-    return { kind: "failed", failure: "rejected", message: "Not published: your Postfalcon trial or subscription has ended. Reactivate at /pricing, then retry this post." };
-  }
   // Switched off in Admin → Platforms: fail clearly instead of publishing. Nothing
   // was sent, so "rejected" is honest and the post can be retried once it's back on.
   if (await isPlatformPaused(env.DB, row.platform)) {

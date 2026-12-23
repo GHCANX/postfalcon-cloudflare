@@ -40,7 +40,7 @@ async function jsonBody(request: Request): Promise<Record<string, unknown>> {
   return body !== null && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 }
 
-const JSON_FIELDS = ["alt_texts", "tiktok_options", "youtube_options"];
+const JSON_FIELDS = ["alt_texts", "tiktok_options", "youtube_options", "reddit_options", "google_business_options"];
 
 /**
  * The browser composer sends multipart/form-data (text fields, JSON-encoded

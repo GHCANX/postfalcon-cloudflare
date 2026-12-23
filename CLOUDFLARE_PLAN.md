@@ -1249,3 +1249,25 @@ Migration `0014_stripe_billing.sql`; Workflow suffix `-v16` to `-v17`. Checked:
 typecheck, build, `npm run test:billing` (14 checks), and the pages in a browser
 against `cf dev`. Not checked: a real Stripe account. Needs: migration 0014 on
 staging before the deploy, then the Stripe setup.
+
+### 2026-12-23: X, Reddit and Google Business Profile
+
+Added the three platforms the Worker was missing. X is ported from the Docker app and
+extended with video, GIF and alt text; Reddit and Google Business Profile are stubs
+there, so these are new and Worker-only. No D1 migration: the `platform` CHECK in 0002
+already lists all three ids.
+- Adapters `src/platforms/{x,reddit,google-business}.ts`, connect flows at the end of
+  `src/routes/oauth.ts`, `reddit_options` / `google_business_options` on the posts API
+  and MCP tools, composer panels in `overrides/append/dashboard.js` (the shared
+  dashboard files are untouched).
+- X bills per call, the only exception to the zero-cost rule. Its metrics are opt-in
+  (`X_METRICS`) because 30 daily reads cost more than the post.
+- Google Business Profile shares YouTube's Google client, so it is the first platform
+  that starts switched off (`defaultEnabled: false`).
+- Token refresh: X refresh tokens are single-use, so two posts due together could make
+  the second look disconnected. A refused refresh now re-reads the stored token
+  (`reloadTokens`) before flagging the account.
+- Workflow suffix bumped `-v17` to `-v18`.
+- Checked: typecheck, build, `scripts/adapters.test.ts`, new `scripts/connect.test.ts`,
+  and the composer, Accounts and Admin pages in a local Worker. **Not verified against
+  the real platforms** (no developer apps) and not deployed.

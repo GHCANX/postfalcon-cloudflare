@@ -338,7 +338,7 @@ adminRoutes.get("/platforms", async (context) => {
       label: platform.label,
       built: true,
       enabled: platform.enabled,
-      defaultEnabled: true,
+      defaultEnabled: platform.defaultEnabled ?? true,
       switchedAt: savedBy.has(platform.id) ? iso(savedBy.get(platform.id)!) : null,
       sharesConnectWith: platform.id === "instagram" || platform.id === "facebook" ? "Facebook Login" : null,
       credentialsNeeded: platform.requiredSecrets.length ? platform.requiredSecrets.join(", ") : null,

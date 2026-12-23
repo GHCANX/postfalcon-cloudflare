@@ -79,6 +79,13 @@ if (existsSync(calendar)) {
 } else {
   console.warn("fullcalendar not installed; the calendar will not load");
 }
+// Names the Worker-only platforms in a table inside a closure, which an append can't reach.
+const patches = [["analytics.js", "NAME_OVERRIDES = { ", "NAME_OVERRIDES = { google_business: 'Google Business Profile', "]];
+for (const [file, from, to] of patches) {
+  const source = readFileSync(join(out, file), "utf8");
+  if (!source.includes(from)) throw new Error(`build-ui: ${file} no longer contains "${from}"`);
+  writeFileSync(join(out, file), source.replace(from, () => to));
+}
 const overrides = join(root, "overrides/public");
 if (existsSync(overrides)) cpSync(overrides, out, { recursive: true });
 // overrides/append/<path> is concatenated onto the copied file of the same

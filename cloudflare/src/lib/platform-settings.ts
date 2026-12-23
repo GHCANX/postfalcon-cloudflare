@@ -34,6 +34,8 @@ export type WorkerPlatform = {
   /** Every secret that must be set for the platform to be offered. */
   requiredSecrets: string[];
   setup: PlatformSetup | null;
+  /** False = off until switched on in Admin → Platforms. Default: on. */
+  defaultEnabled?: boolean;
 };
 
 export const WORKER_PLATFORMS: WorkerPlatform[] = [
@@ -198,6 +200,57 @@ export const WORKER_PLATFORMS: WorkerPlatform[] = [
         "Add Login Kit and the Content Posting API in the TikTok developer portal, then set the app's Production key and secret with `cf workers secrets update`. Posts can only be private until TikTok's Direct Post audit passes.",
     },
   },
+  {
+    id: "x",
+    label: "X",
+    color: "#111111",
+    status: "live",
+    connect: "oauth",
+    connectPath: "/api/x/connect",
+    requiredSecrets: ["X_CLIENT_ID", "X_CLIENT_SECRET"],
+    setup: {
+      console: "https://console.x.com",
+      callbacks: ["/api/x/callback"],
+      secrets: ["X_CLIENT_ID", "X_CLIENT_SECRET"],
+      optionalSecrets: ["X_METRICS"],
+      steps:
+        "Create an app, turn on OAuth 2.0 as a Web App (confidential client) with read and write permission, and add the callback. X charges prepaid credits for every post, and more for a post containing a link, so buy credits and set a spending limit first. Up to 4 images, one GIF or one video per post. Engagement counts are off because X bills for reading them; set X_METRICS to true to fetch them.",
+    },
+  },
+  {
+    id: "reddit",
+    label: "Reddit",
+    color: "#FF4500",
+    status: "live",
+    connect: "oauth",
+    connectPath: "/api/reddit/connect",
+    requiredSecrets: ["REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"],
+    setup: {
+      console: "https://www.reddit.com/prefs/apps",
+      callbacks: ["/api/reddit/callback"],
+      secrets: ["REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"],
+      steps:
+        "Reddit must approve your API access request (its Responsible Builder Policy) before a new app works. Then create an app of type web app with the callback as its redirect URI. Posts go to the subreddit chosen in the composer, or to your own profile when none is chosen. Text, a link, or JPEG, PNG or GIF images; no video yet.",
+    },
+  },
+  {
+    id: "google_business",
+    label: "Google Business Profile",
+    color: "#4285F4",
+    status: "live",
+    connect: "oauth",
+    connectPath: "/api/google-business/connect",
+    requiredSecrets: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
+    // Shares YouTube's Google client, so its secrets being set doesn't mean Google approved API access.
+    defaultEnabled: false,
+    setup: {
+      console: "https://console.cloud.google.com/apis/credentials",
+      callbacks: ["/api/google-business/callback"],
+      secrets: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
+      steps:
+        "Uses the same Google OAuth client as YouTube: add the callback to it. Google must first approve the Cloud project for the Business Profile APIs (request Basic API Access; you need a verified profile that is at least 60 days old and has a website). Then enable the Google My Business, My Business Account Management and My Business Business Information APIs and turn this platform on. While the OAuth consent screen is in Testing, Google ends the connection after 7 days. Text with one JPEG or PNG photo and an optional button.",
+    },
+  },
 ];
 
 const BY_ID = new Map(WORKER_PLATFORMS.map((platform) => [platform.id, platform]));
@@ -228,14 +281,19 @@ export async function platformSwitches(database: D1Database): Promise<Map<string
   return new Map(results.map((row) => [row.platform, row.enabled === 1]));
 }
 
-/** Switched on: the saved switch, or the default (on) when never set. */
+/** Switched on: the saved switch, or the platform's default when never set. */
 export function platformEnabled(id: string, switches: Map<string, boolean>): boolean {
-  return switches.get(id) ?? true;
+  return switches.get(id) ?? BY_ID.get(id)?.defaultEnabled ?? true;
 }
 
 /** Explicitly switched off — pauses publishing and 404s connect routes. */
 export async function isPlatformPaused(database: D1Database, id: string): Promise<boolean> {
   return (await platformSwitch(database, id)) === false;
+}
+
+/** Switched on, counting the default: for the connect routes of a platform that starts off. */
+export async function isPlatformEnabled(database: D1Database, id: string): Promise<boolean> {
+  return (await platformSwitch(database, id)) ?? BY_ID.get(id)?.defaultEnabled ?? true;
 }
 
 export type OfferedPlatform = WorkerPlatform & { enabled: boolean; offered: boolean };

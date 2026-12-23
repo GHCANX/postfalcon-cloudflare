@@ -39,6 +39,8 @@ export type PublishMedia = {
   readRange: (offset: number, length: number) => Promise<ArrayBuffer>;
 };
 
+export type StoredTokens = { accessToken: string; refreshToken: string | null; tokenExpiresAt: number | null };
+
 export type PublishPost = {
   postId: number;
   /** Stable per post and schedule; usable as a platform idempotency key. */
@@ -50,6 +52,8 @@ export type PublishPost = {
   tokenExpiresAt: number | null;
   /** Persists a refreshed credential on the account (a rotated refresh token replaces the old one). */
   saveTokens: (accessToken: string, refreshToken: string | null, expiresAt: number | null) => Promise<void>;
+  /** Re-reads the stored tokens, in case another delivery refreshed them meanwhile. */
+  reloadTokens?: () => Promise<StoredTokens | null>;
   /** Worker bindings and operator secrets (platform app credentials, public origin). */
   env: Env;
   externalAccountId: string | null;
@@ -69,6 +73,8 @@ export type MetricsTarget = {
   refreshToken: string | null;
   tokenExpiresAt: number | null;
   saveTokens: (accessToken: string, refreshToken: string | null, expiresAt: number | null) => Promise<void>;
+  /** Re-reads the stored tokens, in case another delivery refreshed them meanwhile. */
+  reloadTokens?: () => Promise<StoredTokens | null>;
   env: Env;
   externalAccountId: string | null;
   metadata: Record<string, any>;
@@ -79,6 +85,8 @@ export type PlatformAdapter = {
   publish(post: PublishPost): Promise<string>;
   /** Engagement counts (null for what the platform doesn't report); null if the post is gone. */
   fetchMetrics?(target: MetricsTarget): Promise<PostMetrics | null>;
+  /** False when this instance should not fetch metrics (X bills for every read). Default: enabled. */
+  metricsEnabled?(env: Env): boolean;
 };
 
 const REQUEST_TIMEOUT_MS = 20_000;

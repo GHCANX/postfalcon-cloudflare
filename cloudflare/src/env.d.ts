@@ -23,7 +23,7 @@ interface Env {
   /** Threads app (Meta, separate from the Facebook app) id and secret. */
   THREADS_CLIENT_ID?: string;
   THREADS_CLIENT_SECRET?: string;
-  /** Google OAuth client, shared by "Continue with Google" on the login page and YouTube. */
+  /** Google OAuth client, shared by "Continue with Google" on the login page, YouTube and Google Business Profile. */
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   /** Pinterest app id and secret. */
@@ -32,6 +32,14 @@ interface Env {
   /** LinkedIn app (Share on LinkedIn + Sign In with LinkedIn using OpenID Connect). */
   LINKEDIN_CLIENT_ID?: string;
   LINKEDIN_CLIENT_SECRET?: string;
+  /** X app (OAuth 2.0, confidential client) id and secret. */
+  X_CLIENT_ID?: string;
+  X_CLIENT_SECRET?: string;
+  /** "true" fetches engagement counts from X, which bills for each read. Off by default. */
+  X_METRICS?: string;
+  /** Reddit "web app" id and secret. */
+  REDDIT_CLIENT_ID?: string;
+  REDDIT_CLIENT_SECRET?: string;
   /** Weekly D1 export: an API token limited to D1 edit on this database, plus the account and database ids. */
   CLOUDFLARE_API_TOKEN?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;

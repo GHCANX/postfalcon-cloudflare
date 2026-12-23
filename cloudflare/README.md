@@ -103,6 +103,9 @@ A secret set this way survives later deploys. Use `--worker postfalcon-productio
 | Pinterest | `PINTEREST_APP_ID`, `PINTEREST_APP_SECRET` | | `PUBLIC_BASE_URL` |
 | LinkedIn | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | | |
 | TikTok | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | | |
+| X | `X_CLIENT_ID`, `X_CLIENT_SECRET` | `X_METRICS` (`true` = fetch engagement counts, billed by X) | prepaid X API credits |
+| Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | | Reddit's approval |
+| Google Business Profile | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (same client as YouTube) | | Google's approval, `PUBLIC_BASE_URL` (photos), switched on in Admin → Platforms |
 | Billing | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | `STRIPE_REQUIRE_TERMS`, `TERMS_URL`, `PRIVACY_URL` | `PUBLIC_BASE_URL`; see Billing |
 | Weekly D1 backup | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `D1_DATABASE_ID` | | see below |
 
@@ -238,7 +241,7 @@ The budget caps still apply on top: 7 GiB of media and 8 GiB total per instance
 operations for the create, every part, and the complete (parts + 2); each
 public read by a platform costs one Class B.
 
-## Platform apps (Meta, Threads, YouTube, Pinterest, LinkedIn, TikTok)
+## Platform apps (Meta, Threads, YouTube, Pinterest, LinkedIn, TikTok, X, Reddit, Google Business Profile)
 
 Each is off until their developer-app credentials exist (the Accounts page only
 offers a platform whose secrets are set). Same mechanism as Mailgun: undeclared
@@ -252,6 +255,9 @@ secrets set with `cf workers secrets update <NAME> --worker <worker> --type secr
 | Pinterest | `PINTEREST_APP_ID`, `PINTEREST_APP_SECRET`, `PUBLIC_BASE_URL` | `<origin>/api/pinterest/callback` |
 | LinkedIn | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | `<origin>/api/linkedin/callback` |
 | TikTok | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | `<origin>/api/tiktok/callback` |
+| X | `X_CLIENT_ID`, `X_CLIENT_SECRET` | `<origin>/api/x/callback` |
+| Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | `<origin>/api/reddit/callback` |
+| Google Business Profile | the YouTube client, `PUBLIC_BASE_URL` | `<origin>/api/google-business/callback` |
 
 - **Facebook** posts to the Pages you manage: text, up to 10 photos, or one video
   (up to 64 MiB, read whole into memory). The same login also connects Instagram;
@@ -281,6 +287,29 @@ secrets set with `cf workers secrets update <NAME> --worker <worker> --type secr
   panel and the publish flow are in place. Until the app passes TikTok's Direct
   Post audit, posts can only be private.
 
+- **X** posts text with up to 4 images (JPEG, PNG or WebP, 5 MB each), one GIF
+  (15 MB) or one video. This is the one platform that costs money: X bills prepaid
+  credits per call. Its price list on 2026-12-23 was $0.015 per post, or $0.20 when
+  the text contains a link; set a spending limit in the X console. Reading a post's
+  counts is billed too, once per post per day for 30 days, so metrics stay off
+  unless `X_METRICS` is `true`.
+- **Reddit** posts text, a link, one image or a gallery (JPEG, PNG, GIF; no video) to
+  the subreddit chosen in the composer (`reddit_options`: `subreddit`, `title`, `url`,
+  `flair_id`, `flair_text`, `nsfw`, `spoiler`), or to your own profile when none is
+  chosen. The title defaults to the first line. New apps need Reddit's approval under
+  its Responsible Builder Policy. Reddit returns no id for a single-image post, so it
+  is looked up on your profile; one that doesn't appear in time goes to review.
+- **Google Business Profile** posts an update to a verified location: text, one JPEG
+  or PNG photo of at least 10 KB, and an optional button (`google_business_options`:
+  `action_type`, `url`). Each location is its own account, up to 10 per connection.
+  Google must approve the Cloud project first (Basic API Access; needs a verified
+  profile at least 60 days old with a website); until then the quota is 0. Off by
+  default, because it shares YouTube's secrets. A consent screen left in Testing
+  makes the connection expire after 7 days. No metrics.
+
+Tests: `scripts/adapters.test.ts` (publishing) and `scripts/connect.test.ts` (the X,
+Reddit and Google Business Profile connect flows); each file's header has the command.
+
 ## API surface (staging)
 
 All under `/api`, session cookie or `Authorization: Bearer pf_…`; state-changing
@@ -293,7 +322,7 @@ cookie requests need the `x-csrf-token` from `GET /api/csrf-token`.
 | Admin | `GET /admin/billing`, `POST /admin/billing/reconcile`, `/admin/billing/forget-unknown-customers`, `GET /admin/overview`, `GET /admin/review`, `POST /admin/posts/:id/resolve`, `POST /admin/test-email` |
 | Webhooks | `GET/POST /v1/webhooks`, `DELETE /v1/webhooks/:id`, `GET /v1/webhooks/:id/deliveries` |
 | Analytics / MCP | `GET /v1/analytics/summary`, `POST /mcp` (Bearer only) |
-| Accounts | `GET /social-accounts`, `DELETE /social-accounts/:id`, `POST /bluesky/connect`, `POST /telegram/connect`, `GET /mastodon/connect?instance=` (+ callback) |
+| Accounts | `GET /reddit/accounts/:id/subreddits/:name` (what a subreddit takes, and its flairs), `GET /social-accounts`, `DELETE /social-accounts/:id`, `POST /bluesky/connect`, `POST /telegram/connect`, `GET /mastodon/connect?instance=` (+ callback) |
 | Media | `POST /v1/media` (raw file body, max 25 MiB), chunked `POST /v1/media/uploads` + `PUT .../parts/:n` + `POST .../complete` for video up to 300 MiB, public `GET /uploads/<uuid>.<ext>` (byte ranges) |
 | Posts | `GET/POST /v1/posts`, `GET/PATCH/DELETE /v1/posts/:id` (JSON; attach uploads with `media_ids`) |
 
@@ -306,7 +335,7 @@ post is `failed`; a timeout or 5xx on the final create goes to
 
 Staging runs the ported UI and API: auth, the composer with chunked media
 uploads, Mastodon/Telegram/Bluesky publishing, Facebook, Instagram, Threads,
-YouTube, Pinterest, LinkedIn and TikTok connect flows and adapters (none verified against
+YouTube, Pinterest, LinkedIn, TikTok, X, Reddit and Google Business Profile connect flows and adapters (none verified against
 the real platforms — no developer apps yet),
 Mailgun email when its secrets are set, webhooks, and the per-minute publish
 cron. See `CLOUDFLARE_PLAN.md` for what is verified and what is not.

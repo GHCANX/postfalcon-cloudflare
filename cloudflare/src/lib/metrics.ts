@@ -1,5 +1,5 @@
 import { ADAPTERS } from "../platforms";
-import { saveAccountTokens } from "./oauth-refresh";
+import { loadAccountTokens, saveAccountTokens } from "./oauth-refresh";
 
 /** Calls per run stay well under the Free plan's 50 subrequests per invocation. */
 const BATCH = 20;
@@ -29,7 +29,7 @@ export async function refreshPostMetrics(
   now = Math.floor(Date.now() / 1000),
 ): Promise<{ checked: number; refreshed: number }> {
   const database = env.DB;
-  const withMetrics = Object.keys(ADAPTERS).filter((platform) => ADAPTERS[platform]!.fetchMetrics);
+  const withMetrics = Object.keys(ADAPTERS).filter((platform) => ADAPTERS[platform]!.fetchMetrics && (ADAPTERS[platform]!.metricsEnabled?.(env) ?? true));
   if (withMetrics.length === 0) return { checked: 0, refreshed: 0 };
 
   const { results } = await database
@@ -72,13 +72,14 @@ export async function refreshOne(
 ): Promise<boolean> {
   const database = env.DB;
   const adapter = ADAPTERS[post.platform];
-  if (!adapter?.fetchMetrics || !post.access_token) return false;
+  if (!adapter?.fetchMetrics || !(adapter.metricsEnabled?.(env) ?? true) || !post.access_token) return false;
   const metrics = await adapter.fetchMetrics({
     platformPostId: post.platform_post_id,
     accessToken: post.access_token,
     refreshToken: post.refresh_token,
     tokenExpiresAt: post.token_expires_at,
     saveTokens: (accessToken, refreshToken, expiresAt) => saveAccountTokens(database, post.social_account_id, accessToken, refreshToken, expiresAt),
+    reloadTokens: () => loadAccountTokens(database, post.social_account_id),
     env,
     externalAccountId: post.external_account_id,
     metadata: JSON.parse(post.metadata_json) as Record<string, any>,

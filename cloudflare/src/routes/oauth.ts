@@ -4,13 +4,16 @@ import { type AppEnv, requireAuth } from "../lib/auth";
 import { consumeOAuthState, createOAuthState, publicOrigin, sanitizeUrl } from "../lib/oauth";
 import { type AccountUpsert, upsertAccount } from "../lib/accounts";
 import { canUsePlatform, connectRefusal } from "../lib/billing";
-import { freshAccessToken, saveAccountTokens } from "../lib/oauth-refresh";
+import { freshAccessToken, loadAccountTokens, saveAccountTokens } from "../lib/oauth-refresh";
 import { base64Url, randomBytes } from "../lib/crypto";
 import { GRAPH } from "../platforms/instagram";
 import { queryCreatorInfo, TIKTOK_API, tiktokRefreshRequest } from "../platforms/tiktok";
 import { type Board, listBoards, PINTEREST_API, PINTEREST_TOKEN_URL, pinterestBasicAuth, pinterestToken } from "../platforms/pinterest";
 import { GOOGLE_TOKEN_URL } from "../platforms/youtube";
-import { isPlatformPaused } from "../lib/platform-settings";
+import { X_API, xBasicAuth } from "../platforms/x";
+import { REDDIT_API, REDDIT_TOKEN_URL, redditBasicAuth, redditHeaders, redditRefreshRequest, REDDIT_USER_AGENT, subredditInfo } from "../platforms/reddit";
+import { BusinessAccessError, listBusinessLocations } from "../platforms/google-business";
+import { isPlatformEnabled, isPlatformPaused } from "../lib/platform-settings";
 
 /**
  * Browser-navigated OAuth connect flows, mounted under /api/<platform>. They
@@ -753,4 +756,240 @@ oauthRoutes.patch("/pinterest/accounts/:id/board", async (context) => {
     .bind(JSON.stringify({ ...result.metadata, board_id: board.id, board_name: board.name, unusable_board_ids: unusable }), result.row.id)
     .run();
   return context.json({ board_id: board.id, board_name: board.name });
+});
+
+// --- X -------------------------------------------------------------------------
+// OAuth 2.0 with PKCE as a confidential client. offline.access gives the
+// (single-use, rotating) refresh token scheduled posts depend on.
+
+const X_SCOPES = "tweet.read tweet.write users.read media.write offline.access";
+
+oauthRoutes.get("/x/connect", async (context) => {
+  if (await isPlatformPaused(context.env.DB, "x")) return context.text("Not found", 404);
+  const clientId = context.env.X_CLIENT_ID;
+  if (!clientId || !context.env.X_CLIENT_SECRET) return context.text("X is not configured on this server.", 503);
+  const codeVerifier = base64Url(randomBytes(48));
+  const challenge = base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier))));
+  const state = await createOAuthState(context.env.DB, context.get("user").id, "x", { codeVerifier });
+  const authorize = new URL("https://x.com/i/oauth2/authorize");
+  authorize.searchParams.set("response_type", "code");
+  authorize.searchParams.set("client_id", clientId);
+  authorize.searchParams.set("redirect_uri", `${publicOrigin(context.req.raw)}/api/x/callback`);
+  authorize.searchParams.set("scope", X_SCOPES);
+  authorize.searchParams.set("state", state);
+  authorize.searchParams.set("code_challenge", challenge);
+  authorize.searchParams.set("code_challenge_method", "S256");
+  return context.redirect(authorize.toString());
+});
+
+oauthRoutes.get("/x/callback", async (context) => {
+  if (await isPlatformPaused(context.env.DB, "x")) return context.text("Not found", 404);
+  const code = context.req.query("code");
+  const state = context.req.query("state");
+  const user = context.get("user");
+  const pending = state ? await consumeOAuthState(context.env.DB, state, user.id, "x") : null;
+  if (pending && context.req.query("error")) return context.redirect("/accounts");
+  if (!pending || !code || typeof pending.codeVerifier !== "string") return context.text("Invalid or expired OAuth state. Please try connecting again.", 400);
+  if (!context.env.X_CLIENT_ID || !context.env.X_CLIENT_SECRET) return context.text("X is not configured on this server.", 503);
+
+  try {
+    const token = await getJson(`${X_API}/2/oauth2/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: xBasicAuth(context.env) },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: `${publicOrigin(context.req.raw)}/api/x/callback`,
+        code_verifier: pending.codeVerifier,
+        client_id: context.env.X_CLIENT_ID,
+      }),
+    });
+    if (!token.ok || typeof token.data.access_token !== "string") return context.text("Failed to exchange the authorization code with X.", 502);
+
+    const me = await getJson(`${X_API}/2/users/me?user.fields=profile_image_url`, { headers: { Authorization: `Bearer ${token.data.access_token}` } });
+    const profile = me.data.data as Record<string, any> | undefined;
+    if (typeof profile?.id !== "string") {
+      return context.text(me.status === 402 ? "X refused the request because the developer account has no API credits. Add credits in the X developer console and try again." : "X did not return a usable account profile.", 502);
+    }
+
+    const connected = await connectAccount(context, {
+      userId: user.id,
+      platform: "x",
+      displayName: typeof profile.username === "string" ? `@${profile.username}` : "X account",
+      externalId: profile.id,
+      accessToken: token.data.access_token,
+      refreshToken: typeof token.data.refresh_token === "string" ? token.data.refresh_token : null,
+      tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
+      avatarUrl: sanitizeUrl(profile.profile_image_url),
+    });
+    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "x_callback_failed", error: String(error) }));
+    return context.text("Could not complete the X connection. Please try again.", 502);
+  }
+  return context.redirect("/accounts");
+});
+
+// --- Reddit --------------------------------------------------------------------
+// history finds a new image post's id (Reddit returns none); read and flair fill
+// the composer's subreddit check and flair list, and read also covers metrics.
+
+const REDDIT_SCOPES = "identity submit read flair history";
+
+oauthRoutes.get("/reddit/connect", async (context) => {
+  if (await isPlatformPaused(context.env.DB, "reddit")) return context.text("Not found", 404);
+  const clientId = context.env.REDDIT_CLIENT_ID;
+  if (!clientId || !context.env.REDDIT_CLIENT_SECRET) return context.text("Reddit is not configured on this server.", 503);
+  const state = await createOAuthState(context.env.DB, context.get("user").id, "reddit", {});
+  const authorize = new URL("https://www.reddit.com/api/v1/authorize");
+  authorize.searchParams.set("client_id", clientId);
+  authorize.searchParams.set("response_type", "code");
+  authorize.searchParams.set("state", state);
+  authorize.searchParams.set("redirect_uri", `${publicOrigin(context.req.raw)}/api/reddit/callback`);
+  authorize.searchParams.set("duration", "permanent");
+  authorize.searchParams.set("scope", REDDIT_SCOPES);
+  return context.redirect(authorize.toString());
+});
+
+oauthRoutes.get("/reddit/callback", async (context) => {
+  if (await isPlatformPaused(context.env.DB, "reddit")) return context.text("Not found", 404);
+  const code = context.req.query("code");
+  const state = context.req.query("state");
+  const user = context.get("user");
+  const pending = state ? await consumeOAuthState(context.env.DB, state, user.id, "reddit") : null;
+  if (pending && context.req.query("error")) return context.redirect("/accounts");
+  if (!pending || !code) return context.text("Invalid or expired OAuth state. Please try connecting again.", 400);
+  if (!context.env.REDDIT_CLIENT_ID || !context.env.REDDIT_CLIENT_SECRET) return context.text("Reddit is not configured on this server.", 503);
+
+  try {
+    const token = await getJson(REDDIT_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: redditBasicAuth(context.env), "User-Agent": REDDIT_USER_AGENT },
+      body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: `${publicOrigin(context.req.raw)}/api/reddit/callback` }),
+    });
+    // A used or wrong code comes back as HTTP 200 with an error field.
+    if (!token.ok || typeof token.data.access_token !== "string") return context.text("Failed to exchange the authorization code with Reddit.", 502);
+
+    const me = await getJson(`${REDDIT_API}/api/v1/me?raw_json=1`, { headers: redditHeaders(token.data.access_token) });
+    if (typeof me.data.id !== "string" || typeof me.data.name !== "string") return context.text("Reddit did not return a usable account profile.", 502);
+
+    const connected = await connectAccount(context, {
+      userId: user.id,
+      platform: "reddit",
+      displayName: `u/${me.data.name}`,
+      externalId: me.data.id,
+      accessToken: token.data.access_token,
+      refreshToken: typeof token.data.refresh_token === "string" ? token.data.refresh_token : null,
+      tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
+      metadata: { username: me.data.name },
+      avatarUrl: sanitizeUrl(me.data.icon_img),
+    });
+    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "reddit_callback_failed", error: String(error) }));
+    return context.text("Could not complete the Reddit connection. Please try again.", 502);
+  }
+  return context.redirect("/accounts");
+});
+
+// Backs the composer's Reddit panel: whether a subreddit exists, what it takes, and its flairs.
+oauthRoutes.get("/reddit/accounts/:id/subreddits/:name", async (context) => {
+  const id = /^\d+$/.test(context.req.param("id")) ? Number(context.req.param("id")) : null;
+  const name = context.req.param("name");
+  if (id === null || !/^[A-Za-z0-9_-]{2,23}$/.test(name)) return context.json({ error: "invalid id or subreddit" }, 400);
+  const owned = await context.env.DB
+    .prepare("SELECT id FROM social_accounts WHERE id = ? AND user_id = ? AND platform = 'reddit'")
+    .bind(id, context.get("user").id)
+    .first();
+  const tokens = owned ? await loadAccountTokens(context.env.DB, id) : null;
+  if (!tokens) return context.json({ error: "not found" }, 404);
+  try {
+    const token = await freshAccessToken(
+      { ...tokens, saveTokens: (access, refresh, expiresAt) => saveAccountTokens(context.env.DB, id, access, refresh, expiresAt) },
+      redditRefreshRequest(context.env),
+    );
+    const info = await subredditInfo(token, name);
+    return info ? context.json(info) : context.json({ error: `r/${name} doesn't exist or isn't open to this account.` }, 404);
+  } catch (error) {
+    return context.json({ error: error instanceof Error ? error.message : "Reddit subreddit lookup failed" }, 502);
+  }
+});
+
+// --- Google Business Profile -----------------------------------------------------
+// YouTube's Google client with the Business Profile scope. Each location the user
+// manages becomes its own account, all sharing one refresh token (Google's don't
+// rotate). Off until switched on: the shared secrets say nothing about whether
+// Google has approved the project for these APIs.
+
+const BUSINESS_SCOPE = "https://www.googleapis.com/auth/business.manage";
+// Each new location takes up to four D1 queries; the Free plan allows 50 per request.
+const MAX_BUSINESS_LOCATIONS = 10;
+
+oauthRoutes.get("/google-business/connect", async (context) => {
+  if (!(await isPlatformEnabled(context.env.DB, "google_business"))) return context.text("Not found", 404);
+  const clientId = context.env.GOOGLE_CLIENT_ID;
+  if (!clientId || !context.env.GOOGLE_CLIENT_SECRET) return context.text("Google Business Profile is not configured on this server.", 503);
+  const state = await createOAuthState(context.env.DB, context.get("user").id, "google_business", {});
+  const authorize = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  authorize.searchParams.set("client_id", clientId);
+  authorize.searchParams.set("redirect_uri", `${publicOrigin(context.req.raw)}/api/google-business/callback`);
+  authorize.searchParams.set("response_type", "code");
+  authorize.searchParams.set("scope", BUSINESS_SCOPE);
+  authorize.searchParams.set("access_type", "offline");
+  authorize.searchParams.set("prompt", "consent");
+  authorize.searchParams.set("state", state);
+  return context.redirect(authorize.toString());
+});
+
+oauthRoutes.get("/google-business/callback", async (context) => {
+  if (!(await isPlatformEnabled(context.env.DB, "google_business"))) return context.text("Not found", 404);
+  const code = context.req.query("code");
+  const state = context.req.query("state");
+  const user = context.get("user");
+  const pending = state ? await consumeOAuthState(context.env.DB, state, user.id, "google_business") : null;
+  if (pending && context.req.query("error")) return context.redirect("/accounts");
+  if (!pending || !code) return context.text("Invalid or expired OAuth state. Please try connecting again.", 400);
+  const clientId = context.env.GOOGLE_CLIENT_ID;
+  const clientSecret = context.env.GOOGLE_CLIENT_SECRET;
+  if (!clientId || !clientSecret) return context.text("Google Business Profile is not configured on this server.", 503);
+
+  try {
+    const token = await getJson(GOOGLE_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: `${publicOrigin(context.req.raw)}/api/google-business/callback`,
+        grant_type: "authorization_code",
+        code,
+      }),
+    });
+    if (!token.ok || typeof token.data.access_token !== "string") return context.text("Failed to exchange the authorization code with Google.", 502);
+
+    const { locations, more } = await listBusinessLocations(token.data.access_token, MAX_BUSINESS_LOCATIONS);
+    if (locations.length === 0) return context.redirect("/accounts?error=google_business_no_locations");
+    let refused = false;
+    for (const location of locations) {
+      const connected = await connectAccount(context, {
+        userId: user.id,
+        platform: "google_business",
+        displayName: location.title,
+        externalId: location.location,
+        accessToken: token.data.access_token,
+        refreshToken: typeof token.data.refresh_token === "string" ? token.data.refresh_token : null,
+        tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
+        metadata: { account: location.account, location: location.location, language_code: location.languageCode },
+      });
+      // A location already connected still gets its new token when the plan has no room for more.
+      if (!connected) refused = true;
+    }
+    if (refused) return context.redirect(PLAN_LIMIT_PAGE);
+    if (more) return context.redirect("/accounts?error=google_business_more_locations");
+  } catch (error) {
+    console.error(JSON.stringify({ event: "google_business_callback_failed", error: String(error) }));
+    if (error instanceof BusinessAccessError) return context.redirect("/accounts?error=google_business_access");
+    return context.text("Could not complete the Google Business Profile connection. Please try again.", 502);
+  }
+  return context.redirect("/accounts");
 });

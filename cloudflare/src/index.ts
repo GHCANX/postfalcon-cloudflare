@@ -19,6 +19,7 @@ import { purgeRateLimits } from "./lib/rate-limit";
 import { purgeExpiredSessions } from "./lib/sessions";
 import { accountRoutes } from "./routes/accounts";
 import { authRoutes } from "./routes/auth";
+import { billingRoutes, stripeWebhook } from "./routes/billing";
 import { connectRoutes } from "./routes/connect";
 import { mediaApi, publicMedia } from "./routes/media";
 import { postRoutes } from "./routes/posts";
@@ -33,6 +34,7 @@ import { oauthRoutes } from "./routes/oauth";
 import { ScheduledPostDelivery } from "./workflows/post-delivery";
 import { D1ExportBackup } from "./workflows/d1-backup";
 import { backupConfigured } from "./lib/backup";
+import { billingConfigured, reconcileSubscriptions } from "./lib/billing";
 
 const app = new Hono<AppEnv>();
 
@@ -69,6 +71,8 @@ app.use("/api/*", async (context, next) => {
   await next();
   context.header("Cache-Control", "no-store");
 });
+// Ahead of the CSRF check: Stripe signs its requests instead of holding a session.
+app.post("/api/billing/webhook", stripeWebhook);
 app.use("/api/*", requireConfiguredSecrets, csrfProtection);
 app.route("/api", authRoutes);
 app.route("/api", connectRoutes);
@@ -81,8 +85,7 @@ app.route("/api/v1/webhooks", webhookRoutes);
 app.route("/api/v1/analytics", analyticsRoutes);
 app.route("/api/admin", adminRoutes);
 app.route("/api/onboarding", onboardingRoutes);
-// The UI asks whether billing exists; the single-owner profile has none.
-app.get("/api/billing/status", (context) => context.json({ billingConfigured: false }));
+app.route("/api/billing", billingRoutes);
 app.route("/api/v1/social-accounts", accountRoutes);
 
 function log(event: string, fields: Record<string, unknown> = {}): void {
@@ -284,6 +287,18 @@ export default {
           (error: unknown) => {
             console.error(JSON.stringify({ event: "d1_backup_start_failed", error: errorMessage(error) }));
             recordServerError(env.DB, { message: "d1_backup_start_failed", err: error });
+          },
+        ),
+      );
+    }
+    // Every 15 minutes, away from the maintenance ticks: a few subscribers each, so all are checked daily.
+    if (tick.getUTCMinutes() % 15 === 7 && billingConfigured(env)) {
+      context.waitUntil(
+        reconcileSubscriptions(env).then(
+          (result) => (result.checked > 0 ? log("billing_reconciled", result) : undefined),
+          (error: unknown) => {
+            console.error(JSON.stringify({ event: "billing_reconcile_run_failed", error: errorMessage(error) }));
+            recordServerError(env.DB, { message: "billing_reconcile_run_failed", err: error });
           },
         ),
       );

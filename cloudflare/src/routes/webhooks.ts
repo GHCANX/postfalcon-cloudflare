@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 
 import { type AppEnv, requireAuth } from "../lib/auth";
+import { capabilityRefusal } from "../lib/billing";
 import { iso } from "./accounts";
 import { DEFAULT_WEBHOOK_EVENTS, MAX_WEBHOOKS, newWebhookSecret, validWebhookUrl, WEBHOOK_EVENTS } from "../lib/webhooks";
 
@@ -37,6 +38,8 @@ webhookRoutes.get("/", async (context) => {
 });
 
 webhookRoutes.post("/", async (context) => {
+  const refusal = capabilityRefusal(context.env, context.get("user"), "webhooks");
+  if (refusal) return context.json(refusal, 402);
   const body: unknown = await context.req.json().catch(() => null);
   const input = body !== null && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
   const url = validWebhookUrl(input.url);

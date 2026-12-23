@@ -7,6 +7,8 @@ import { platformCredentialsSet, platformStates, secretConfigured, workerPlatfor
 import { publicOrigin } from "../lib/oauth";
 import { clearInstanceSetting, readInstanceSettings, resolveSettings, saveInstanceSetting } from "../lib/instance-settings";
 import { mailConfigured, sendMail } from "../lib/mailer";
+import { billingConfigured, businessMetrics, forgetUnknownCustomers, reconcileSubscriptions } from "../lib/billing";
+import { signupsSwitchedOn } from "../lib/signups";
 import { scheduleNextOccurrence } from "../lib/recurrence";
 import { iso } from "./accounts";
 import { backupConfigured, lastBackupAt, STALE_BACKUP_SECONDS } from "../lib/backup";
@@ -89,7 +91,23 @@ adminRoutes.get("/overview", async (context) => {
   const lastBackup = await lastBackupAt(database);
   if (backupsOn && lastBackup !== null && now - lastBackup > STALE_BACKUP_SECONDS) problems.push(`The last D1 backup is ${Math.round((now - lastBackup) / 86400)} days old.`);
 
+  const billing = billingConfigured(context.env);
+  const [customers, stored] = await Promise.all([
+    billing ? null : database.prepare("SELECT count(*) AS n FROM users WHERE stripe_customer_id IS NOT NULL AND is_admin = 0").first<{ n: number }>(),
+    readInstanceSettings(database),
+  ]);
+  if (customers && customers.n > 0) problems.push(`STRIPE_SECRET_KEY is missing, so ${customers.n} Stripe customer(s) and everyone else have free, unlimited access.`);
+  if (billing) {
+    if (!secretConfigured(context.env, "STRIPE_WEBHOOK_SECRET")) problems.push("STRIPE_WEBHOOK_SECRET is missing: Stripe's updates are refused, so new subscriptions don't show until the next billing check.");
+    if (/^[a-z]+_test_/.test(context.env.STRIPE_SECRET_KEY!)) problems.push("Stripe is in test mode: no real payments are taken.");
+    if (signupsSwitchedOn(stored)) {
+      if (!context.env.TERMS_URL || !context.env.PRIVACY_URL) problems.push("Sign-ups are open, but TERMS_URL or PRIVACY_URL is not set, so the Terms and Privacy links don't work.");
+      if (!mailConfigured(context.env)) problems.push("Sign-ups are open, but email is off: customers can't verify their address or reset a password.");
+    }
+  }
+
   return context.json({
+    business: billing ? await businessMetrics(database, now) : null,
     profile: context.env.APP_PROFILE,
     problems,
     backups: { note: "D1 Time Travel keeps 7 days of point-in-time restore on the Free plan; the weekly export to R2 covers older recovery.", configured: backupsOn, lastAt: lastBackup === null ? null : iso(lastBackup), setup: backupsOn ? undefined : "Set CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and D1_DATABASE_ID (see the README) to enable the weekly D1 export to R2." },
@@ -437,9 +455,45 @@ adminRoutes.get("/product-events", (context) =>
   }),
 );
 
+// --- Billing --------------------------------------------------------------------
+
+/** Every account's plan as the app holds it (the copy of Stripe). */
+adminRoutes.get("/billing", async (context) => {
+  const response = await paged(context, {
+    select: "id, email, plan, plan_status, plan_renews_at, plan_cancels_at, stripe_customer_id, is_admin, created_at",
+    from: "users",
+    emailColumn: "email",
+    equalsColumn: "plan_status",
+    equalsParam: "status",
+  });
+  const page = (await response.json()) as { rows: Record<string, unknown>[] };
+  return context.json({
+    ...page,
+    rows: page.rows.map((row) => ({
+      ...row,
+      is_admin: row.is_admin === 1,
+      plan_renews_at: iso(row.plan_renews_at as number | null),
+      plan_cancels_at: iso(row.plan_cancels_at as number | null),
+      created_at: iso(row.created_at as number),
+    })),
+  });
+});
+
+/** Compares the longest-unchecked subscribers with Stripe now, a batch per call. */
+adminRoutes.post("/billing/reconcile", async (context) => {
+  if (!billingConfigured(context.env)) return context.json({ error: "billing_unavailable", message: "Billing is not configured on this server." }, 503);
+  return context.json(await reconcileSubscriptions(context.env, true));
+});
+
+/** After switching from test to live keys (README): forgets the old mode's customer ids. */
+adminRoutes.post("/billing/forget-unknown-customers", async (context) => {
+  if (!billingConfigured(context.env)) return context.json({ error: "billing_unavailable", message: "Billing is not configured on this server." }, 503);
+  return context.json(await forgetUnknownCustomers(context.env));
+});
+
 // --- Settings -----------------------------------------------------------------
-// Site name and alert-email toggle only: this profile has no public site,
-// logo upload, sign-up modes or invites (those stay Docker-side).
+// Site name, alert emails and customer sign-ups: this profile has no public
+// site, logo upload or invites (those stay Docker-side).
 
 async function settingsResponse(context: Context<AppEnv>) {
   const stored = await readInstanceSettings(context.env.DB);
@@ -448,13 +502,15 @@ async function settingsResponse(context: Context<AppEnv>) {
     siteName: resolved.siteName,
     siteNameDefault: "Postfalcon",
     alertEmails: resolved.alertEmails,
+    signupsOpen: signupsSwitchedOn(stored),
+    billingConfigured: billingConfigured(context.env),
   };
 }
 
 adminRoutes.get("/settings", async (context) => context.json(await settingsResponse(context)));
 
 adminRoutes.post("/settings", async (context) => {
-  const body = (await context.req.json().catch(() => null)) as { site_name?: unknown; alert_emails?: unknown } | null;
+  const body = (await context.req.json().catch(() => null)) as { site_name?: unknown; alert_emails?: unknown; signup_mode?: unknown } | null;
   if (!body || typeof body !== "object") return context.json({ error: "validation_error" }, 400);
   const database = context.env.DB;
   const userId = context.get("user").id;
@@ -472,6 +528,12 @@ adminRoutes.post("/settings", async (context) => {
       return context.json({ error: "validation_error", details: [{ path: "alert_emails", message: "must be 'on' or 'off'" }] }, 400);
     }
     await saveInstanceSetting(database, "alert_emails", body.alert_emails, userId);
+  }
+  if (body.signup_mode !== undefined) {
+    if (body.signup_mode !== "open" && body.signup_mode !== "closed") {
+      return context.json({ error: "validation_error", details: [{ path: "signup_mode", message: "must be 'open' or 'closed'" }] }, 400);
+    }
+    await saveInstanceSetting(database, "signup_mode", body.signup_mode, userId);
   }
   return context.json(await settingsResponse(context));
 });

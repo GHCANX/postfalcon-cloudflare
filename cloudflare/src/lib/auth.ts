@@ -13,6 +13,7 @@ export type AuthUser = {
   emailVerifiedAt: number | null;
   createdAt: number;
   hasPassword: boolean;
+  hasGoogle: boolean;
   // The app's copy of the Stripe subscription (src/lib/billing.ts keeps it current).
   plan: string;
   planStatus: string;
@@ -42,6 +43,7 @@ type UserRow = {
   email_verified_at: number | null;
   created_at: number;
   has_password: number;
+  has_google: number;
   plan: string;
   plan_status: string;
   plan_renews_at: number | null;
@@ -52,6 +54,7 @@ type UserRow = {
 
 const USER_COLUMNS = `users.id, users.email, users.is_admin, users.email_verified_at, users.created_at,
                       (users.password_hash IS NOT NULL) AS has_password,
+                      (users.google_id IS NOT NULL) AS has_google,
                       users.plan, users.plan_status, users.plan_renews_at, users.plan_cancels_at,
                       users.plan_card_on_file, users.stripe_customer_id`;
 
@@ -63,6 +66,7 @@ function toUser(row: UserRow): AuthUser {
     emailVerifiedAt: row.email_verified_at,
     createdAt: row.created_at,
     hasPassword: row.has_password === 1,
+    hasGoogle: row.has_google === 1,
     plan: row.plan,
     planStatus: row.plan_status,
     planRenewsAt: row.plan_renews_at,

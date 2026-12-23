@@ -96,6 +96,7 @@ A secret set this way survives later deploys. Use `--worker postfalcon-productio
 | Feature | Required secrets | Optional | Also needs |
 | --- | --- | --- | --- |
 | Email | `MAILGUN_API_KEY`, `MAILGUN_DOMAIN`, `MAILGUN_FROM` | `MAILGUN_REGION` (`eu` for the EU region) | |
+| Google sign-in | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (the same ones as YouTube) | | see Google sign-in below |
 | Facebook Pages + Instagram | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | `FACEBOOK_CONFIG_ID` (Business-type Meta app) | `PUBLIC_BASE_URL` (Instagram) |
 | Threads | `THREADS_CLIENT_ID`, `THREADS_CLIENT_SECRET` | | `PUBLIC_BASE_URL` |
 | YouTube | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | |
@@ -128,6 +129,25 @@ Then `POST /api/admin/test-email` sends one to the signed-in admin. Emails sent:
 password reset, email verification, "post needs review" and "reconnect this
 account". Every send is recorded (recipient, category, status; never the body)
 in `email_deliveries`.
+
+## Google sign-in
+
+"Continue with Google" appears on the login page once `GOOGLE_CLIENT_ID` and
+`GOOGLE_CLIENT_SECRET` are set. YouTube uses the same OAuth client, so with one
+client register both redirect URIs.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials)
+   create an OAuth client of type **Web application** and add the redirect URI
+   `<origin>/api/auth/google/callback` (staging:
+   `https://socialmedia.endlesscarousel.pink/api/auth/google/callback`).
+2. While the consent screen is in Testing, add your own Google account as a test user.
+3. Set both secrets with `cf workers secrets update`, as above.
+
+The first time, the Google account's email must equal the email of an account
+whose address is verified; it is then linked by Google id, and the password keeps
+working. A Google account that matches nobody is refused, unless customer
+sign-ups are open (see Billing), in which case it gets a new account. The first
+owner is still created with the setup token.
 
 ## Billing (Stripe)
 
@@ -297,7 +317,7 @@ cookie requests need the `x-csrf-token` from `GET /api/csrf-token`.
 
 | Area | Routes |
 | --- | --- |
-| Identity | `POST /setup`, `POST /auth/login`, `/auth/logout`, `GET /auth/me`, `POST /auth/change-password`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/verify-email`, `POST /auth/resend-verification`, `GET/POST/DELETE /auth/api-token` |
+| Identity | `POST /setup`, `POST /auth/login`, `/auth/logout`, `GET /auth/google` (+ callback), `GET /auth/me`, `POST /auth/change-password`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/verify-email`, `POST /auth/resend-verification`, `GET/POST/DELETE /auth/api-token` |
 | Billing | `GET /billing/status`, `POST /billing/checkout`, `/billing/portal`, `/billing/webhook` (Stripe only), `/users` (customer sign-up), `/auth/delete-account` |
 | Admin | `GET /admin/billing`, `POST /admin/billing/reconcile`, `/admin/billing/forget-unknown-customers`, `GET /admin/overview`, `GET /admin/review`, `POST /admin/posts/:id/resolve`, `POST /admin/test-email` |
 | Webhooks | `GET/POST /v1/webhooks`, `DELETE /v1/webhooks/:id`, `GET /v1/webhooks/:id/deliveries` |

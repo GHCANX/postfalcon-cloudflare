@@ -1,10 +1,21 @@
 import { Hono } from "hono";
 
+import {
+  createGoogleUser,
+  exchangeGoogleCode,
+  expiredGoogleStateCookie,
+  findOrLinkGoogleUser,
+  googleAuthorizeUrl,
+  googleSignInConfigured,
+  googleStateCookie,
+  presentedGoogleState,
+} from "../lib/google-sign-in";
+import { publicOrigin } from "../lib/oauth";
 import { mailConfigured, sendMail } from "../lib/mailer";
 import { billingConfigured, cancelRunningSubscriptions } from "../lib/billing";
 import { signupGate } from "../lib/signups";
 import { type AppEnv, authRateLimit, logAuthEvent, requireAuth } from "../lib/auth";
-import { hex, randomBytes, sha256Hex, timingSafeEqualStrings } from "../lib/crypto";
+import { base64Url, hex, randomBytes, sha256Hex, timingSafeEqualStrings } from "../lib/crypto";
 import { issueCsrfToken } from "../lib/csrf";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../lib/passwords";
 import {
@@ -22,7 +33,7 @@ import {
  * its browser code can be served unchanged later.
  *
  * Customers can sign up only when billing is set up and an admin opened
- * sign-ups (src/lib/signups.ts). Not ported yet: Google sign-in.
+ * sign-ups (src/lib/signups.ts).
  */
 const auth = new Hono<AppEnv>();
 
@@ -175,6 +186,59 @@ auth.post("/auth/login", authRateLimit, async (context) => {
   context.header("Set-Cookie", sessionCookie(session.token, session.expiresAt));
   logAuthEvent(context, "login_success", { userId: user.id, email: user.email });
   return context.json({ id: user.id, email: user.email });
+});
+
+// "Continue with Google": the Docker app's flow (routes/auth.js). An unknown
+// Google account gets a new account only when signupGate() allows sign-ups.
+// Outcomes the owner can act on go back to the login page as ?error=<code>,
+// which overrides/append/login.js puts into words.
+
+auth.get("/auth/google", async (context) => {
+  if (!googleSignInConfigured(context.env)) return context.text("Google sign-in is not configured on this server.", 503);
+  const state = base64Url(randomBytes(24));
+  // ?plan= comes from /signup, so a new customer still lands on Checkout.
+  context.header("Set-Cookie", googleStateCookie(state, context.req.query("plan")));
+  return context.redirect(googleAuthorizeUrl(context.env, publicOrigin(context.req.raw), state));
+});
+
+auth.get("/auth/google/callback", authRateLimit, async (context) => {
+  if (!googleSignInConfigured(context.env)) return context.text("Google sign-in is not configured on this server.", 503);
+  const database = context.env.DB;
+  // Works once: the cookie goes whatever happens next.
+  context.header("Set-Cookie", expiredGoogleStateCookie(), { append: true });
+
+  const pending = presentedGoogleState(context.req.raw);
+  const state = context.req.query("state");
+  if (!pending || !state || !(await timingSafeEqualStrings(state, pending.state))) return context.redirect("/login?error=google_expired");
+  // No code means the person pressed Cancel on Google's page.
+  const code = context.req.query("code");
+  if (!code) return context.redirect("/login?error=google_cancelled");
+
+  const profile = await exchangeGoogleCode(context.env, publicOrigin(context.req.raw), code);
+  if (!profile) return context.redirect("/login?error=google_failed");
+  if (!profile.emailVerified) return context.redirect("/login?error=google_unverified");
+
+  let user = await findOrLinkGoogleUser(database, profile);
+  let isNew = false;
+  if (!user) {
+    const sameEmail = await database.prepare("SELECT email_verified_at FROM users WHERE email = ?").bind(profile.email).first<{ email_verified_at: number | null }>();
+    // The first account is the owner's and needs the setup token.
+    if (!sameEmail && (await ownerExists(database)) && (await signupGate(context.env)).ok) {
+      user = await createGoogleUser(database, profile);
+      isNew = user !== null;
+    }
+    if (!user) {
+      logAuthEvent(context, "login_failure", { email: profile.email });
+      return context.redirect(`/login?error=${sameEmail && sameEmail.email_verified_at === null ? "google_verify_first" : "google_no_account"}`);
+    }
+  }
+  if (user.suspended_at) return context.redirect("/login?error=suspended");
+
+  await revokeSession(context.req.raw, database, context.env.SESSION_SECRET);
+  const session = await createSession(database, context.env.SESSION_SECRET, user.id, context.req.header("user-agent") ?? null);
+  context.header("Set-Cookie", sessionCookie(session.token, session.expiresAt), { append: true });
+  logAuthEvent(context, isNew ? "signup" : "login_success", { userId: user.id, email: user.email });
+  return context.redirect(isNew && pending.plan ? `/pricing?start=${pending.plan}` : "/dashboard");
 });
 
 auth.post("/auth/logout", async (context) => {

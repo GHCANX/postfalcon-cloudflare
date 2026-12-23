@@ -5,6 +5,7 @@ import { ownerExists } from "./auth";
 import { type AppEnv, type AuthUser, sessionUser } from "../lib/auth";
 import { baseUrl, billingConfigured, canUsePlatform, hasRunningPlan, isEntitled } from "../lib/billing";
 import { isPlanId, PLANS } from "../lib/billing-plans";
+import { googleSignInConfigured } from "../lib/google-sign-in";
 import { signupGate } from "../lib/signups";
 import { mailConfigured } from "../lib/mailer";
 import { adminSetupStatus, onboardingStatus } from "../lib/onboarding";
@@ -52,7 +53,7 @@ function baseLocals(context: Context<AppEnv>, user: AuthUser | null): Record<str
     blogEnabled: false,
     billingEnabled: billingConfigured(context.env),
     baseUrl: baseUrl(context.env, context.req.raw),
-    googleSignIn: false,
+    googleSignIn: googleSignInConfigured(context.env),
     emailEnabled: mailConfigured(context.env),
     isAdmin: user?.isAdmin ?? false,
     loggedIn: user !== null,
@@ -94,7 +95,8 @@ pageRoutes.get("/reset-password", guestPage("reset-password", (context) => ({ to
 /** First-run owner setup: only reachable while the instance has no account. */
 async function setupPage(context: Context<AppEnv>) {
   if (await ownerExists(context.env.DB)) return context.redirect("/login");
-  const page = renderView("signup", { ...baseLocals(context, null), billingEnabled: false, signupBlocked: null, invite: "", pickedPlan: null, livePlatforms: [] });
+  // Creating the owner takes the setup token, so Google can't stand in for this form.
+  const page = renderView("signup", { ...baseLocals(context, null), billingEnabled: false, googleSignIn: false, signupBlocked: null, invite: "", pickedPlan: null, livePlatforms: [] });
   context.header("Cache-Control", "no-store");
   // The same form, posted by overrides/public/setup.js along with the setup token.
   return context.html(page.replace("/signup.js?", "/setup.js?"));
@@ -194,7 +196,7 @@ pageRoutes.get(
   appPage("settings", (_context, user) => ({
     createdAt: new Date(user.createdAt * 1000).toISOString(),
     hasPassword: user.hasPassword,
-    hasGoogle: false,
+    hasGoogle: user.hasGoogle,
   })),
 );
 

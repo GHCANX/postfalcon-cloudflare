@@ -1196,6 +1196,27 @@ merge). For the Worker:
   definition). Checked: `scripts/adapters.test.ts` (all checks pass, run with
   Node's `--experimental-transform-types`).
 
+### 2026-12-23: Google sign-in
+
+"Continue with Google" on the login page (`src/lib/google-sign-in.ts`, routes in
+`src/routes/auth.ts`), ported from the Docker app. Not deployed yet; no migration
+(`users.google_id` is in 0002) and no Workflow change. Differences from Docker:
+- An unknown Google account gets a new account only when `signupGate()` allows it
+  (closed by default); a plan picked on `/pricing` leads on to Checkout.
+- An existing account is linked by email on first use only if its own email is
+  verified. Otherwise someone could sign up with another person's address and
+  keep password access after that person's first Google sign-in.
+- The state lives in a ten-minute `__Host-` cookie, because `oauth_states` rows
+  need a signed-in user.
+- An account already linked to one Google id is not matched by email from another.
+- Problems return to `/login?error=<code>`, worded by `overrides/append/login.js`.
+
+Checked: `scripts/google-sign-in.test.ts` (real migrations in node:sqlite, Google
+stubbed), typecheck, and the button and redirect in the local dev server. Not
+checked against real Google: staging has no `GOOGLE_*` secrets yet. `cf dev` did
+not pass `GOOGLE_*` from `.dev.vars` to the Worker (they are not declared in the
+config), so the local check used temporary text bindings.
+
 ### 2026-12-23: Stripe billing
 
 The owner asked for the Docker app's Stripe features on the Worker, which

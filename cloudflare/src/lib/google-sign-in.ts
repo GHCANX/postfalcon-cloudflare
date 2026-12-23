@@ -1,3 +1,4 @@
+import { isPlanId } from "./billing-plans";
 import { firstCookieValue } from "./sessions";
 
 /**
@@ -37,16 +38,20 @@ export function googleAuthorizeUrl(env: Env, origin: string, state: string): str
   return url.toString();
 }
 
-export function googleStateCookie(state: string): string {
-  return `${STATE_COOKIE_NAME}=${state}; Path=/; Max-Age=${STATE_TTL_SECONDS}; HttpOnly; Secure; SameSite=Lax`;
+/** `plan` is "<plan>" or "<plan>-yearly" as picked on /pricing; anything else is dropped. */
+export function googleStateCookie(state: string, plan?: string): string {
+  const value = plan && isPlanId(plan.replace(/-yearly$/, "")) ? `${state}.${plan}` : state;
+  return `${STATE_COOKIE_NAME}=${value}; Path=/; Max-Age=${STATE_TTL_SECONDS}; HttpOnly; Secure; SameSite=Lax`;
 }
 
 export function expiredGoogleStateCookie(): string {
   return `${STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 }
 
-export function presentedGoogleState(request: Request): string | null {
-  return firstCookieValue(request, STATE_COOKIE_NAME) || null;
+export function presentedGoogleState(request: Request): { state: string; plan: string | null } | null {
+  const [state, plan] = (firstCookieValue(request, STATE_COOKIE_NAME) ?? "").split(".");
+  if (!state) return null;
+  return { state, plan: plan && isPlanId(plan.replace(/-yearly$/, "")) ? plan : null };
 }
 
 export type GoogleProfile = { id: string; email: string; emailVerified: boolean };
@@ -93,7 +98,9 @@ export type GoogleUser = { id: number; email: string; suspended_at: number | nul
  * The account this Google profile belongs to: by Google id, else by email, in
  * which case the Google id is linked to it for next time. An account already
  * linked to a different Google id is not matched by email, because an address
- * can be handed to another person while the id can't. Null when there is none.
+ * can be handed to another person while the id can't. Nor is one whose email was
+ * never verified: whoever signed up with it may not own the address, and would
+ * keep their password to an account its real owner then uses. Null when there is none.
  */
 export async function findOrLinkGoogleUser(database: D1Database, profile: GoogleProfile): Promise<GoogleUser | null> {
   const linked = await database
@@ -102,7 +109,18 @@ export async function findOrLinkGoogleUser(database: D1Database, profile: Google
     .first<GoogleUser>();
   if (linked) return linked;
   return database
-    .prepare("UPDATE users SET google_id = ? WHERE email = ? AND google_id IS NULL RETURNING id, email, suspended_at")
+    .prepare("UPDATE users SET google_id = ? WHERE email = ? AND google_id IS NULL AND email_verified_at IS NOT NULL RETURNING id, email, suspended_at")
     .bind(profile.id, profile.email)
+    .first<GoogleUser>();
+}
+
+/** A new password-less customer account. The caller has checked signupGate(). Null if one appeared meanwhile. */
+export async function createGoogleUser(database: D1Database, profile: GoogleProfile): Promise<GoogleUser | null> {
+  return database
+    .prepare(
+      `INSERT INTO users (email, google_id, email_verified_at) VALUES (?, ?, unixepoch())
+       ON CONFLICT DO NOTHING RETURNING id, email, suspended_at`,
+    )
+    .bind(profile.email, profile.id)
     .first<GoogleUser>();
 }

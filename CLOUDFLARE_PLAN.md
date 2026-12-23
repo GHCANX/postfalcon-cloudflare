@@ -1201,8 +1201,11 @@ merge). For the Worker:
 "Continue with Google" on the login page (`src/lib/google-sign-in.ts`, routes in
 `src/routes/auth.ts`), ported from the Docker app. Not deployed yet; no migration
 (`users.google_id` is in 0002) and no Workflow change. Differences from Docker:
-- Sign-in only. An unknown Google account is refused, since the Worker has no
-  sign-ups; an existing account is linked on first use by its verified email.
+- An unknown Google account gets a new account only when `signupGate()` allows it
+  (closed by default); a plan picked on `/pricing` leads on to Checkout.
+- An existing account is linked by email on first use only if its own email is
+  verified. Otherwise someone could sign up with another person's address and
+  keep password access after that person's first Google sign-in.
 - The state lives in a ten-minute `__Host-` cookie, because `oauth_states` rows
   need a signed-in user.
 - An account already linked to one Google id is not matched by email from another.
@@ -1213,3 +1216,36 @@ stubbed), typecheck, and the button and redirect in the local dev server. Not
 checked against real Google: staging has no `GOOGLE_*` secrets yet. `cf dev` did
 not pass `GOOGLE_*` from `.dev.vars` to the Worker (they are not declared in the
 config), so the local check used temporary text bindings.
+
+### 2026-12-23: Stripe billing
+
+The owner asked for the Docker app's Stripe features on the Worker, which
+replaces the earlier "billing is out of scope" decision (rows "Billing and
+plans" and work item 14 above). Ported: the three plans with monthly and yearly
+prices, Checkout with the card-free 7-day trial, the billing portal, the signed
+webhook, plan limits (connecting, posting, webhooks, and at publish time), the
+trial and lapsed banners, `/pricing`, Admin billing list and business tiles, and
+account deletion that cancels the subscription first. Off without
+`STRIPE_SECRET_KEY`; setup is in `cloudflare/README.md`, "Billing (Stripe)".
+
+Different from the Docker app, on purpose:
+- Stripe is called with `fetch` (`src/lib/stripe.ts`), API version pinned; no SDK.
+- Customer sign-up exists, because only the owner could have an account before.
+  Closed by default (`instance_settings.signup_mode`), and only ever open with
+  Stripe set up. All account creation goes through `src/lib/signups.ts`.
+- Admins are always entitled, so adding the key cannot lock the owner out.
+- A webhook event is matched to a user only by the stored customer id, never by
+  a user id in the event: D1 reuses the ids of deleted rows.
+- Reconciliation takes 8 customers per run (`billing_checked_at`), because a
+  Free-plan invocation is limited to 50 subrequests.
+- The setup script makes its own portal configuration instead of changing the
+  Stripe account's default one.
+- `/terms` and `/privacy` redirect to `TERMS_URL`/`PRIVACY_URL`; the original
+  texts name another operator.
+- Review and reconnect emails now go to the post's author, not to every admin.
+
+Not ported: the Customers page (free access by hand, suspend, invites).
+Migration `0014_stripe_billing.sql`; Workflow suffix `-v16` to `-v17`. Checked:
+typecheck, build, `npm run test:billing` (14 checks), and the pages in a browser
+against `cf dev`. Not checked: a real Stripe account. Needs: migration 0014 on
+staging before the deploy, then the Stripe setup.

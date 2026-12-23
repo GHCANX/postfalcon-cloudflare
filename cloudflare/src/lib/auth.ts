@@ -14,6 +14,14 @@ export type AuthUser = {
   createdAt: number;
   hasPassword: boolean;
   hasGoogle: boolean;
+  // The app's copy of the Stripe subscription (src/lib/billing.ts keeps it current).
+  plan: string;
+  planStatus: string;
+  planRenewsAt: number | null;
+  planCancelsAt: number | null;
+  /** On a trial: whether there is a card to charge when it ends. Null = not known. */
+  planCardOnFile: boolean | null;
+  stripeCustomerId: string | null;
 };
 
 export type AppEnv = {
@@ -36,11 +44,19 @@ type UserRow = {
   created_at: number;
   has_password: number;
   has_google: number;
+  plan: string;
+  plan_status: string;
+  plan_renews_at: number | null;
+  plan_cancels_at: number | null;
+  plan_card_on_file: number | null;
+  stripe_customer_id: string | null;
 };
 
 const USER_COLUMNS = `users.id, users.email, users.is_admin, users.email_verified_at, users.created_at,
                       (users.password_hash IS NOT NULL) AS has_password,
-                      (users.google_id IS NOT NULL) AS has_google`;
+                      (users.google_id IS NOT NULL) AS has_google,
+                      users.plan, users.plan_status, users.plan_renews_at, users.plan_cancels_at,
+                      users.plan_card_on_file, users.stripe_customer_id`;
 
 function toUser(row: UserRow): AuthUser {
   return {
@@ -51,6 +67,12 @@ function toUser(row: UserRow): AuthUser {
     createdAt: row.created_at,
     hasPassword: row.has_password === 1,
     hasGoogle: row.has_google === 1,
+    plan: row.plan,
+    planStatus: row.plan_status,
+    planRenewsAt: row.plan_renews_at,
+    planCancelsAt: row.plan_cancels_at,
+    planCardOnFile: row.plan_card_on_file === null ? null : row.plan_card_on_file === 1,
+    stripeCustomerId: row.stripe_customer_id,
   };
 }
 
@@ -177,7 +199,8 @@ export type AuthEventType =
   | "password_reset_complete"
   | "email_verified"
   | "api_token_created"
-  | "api_token_revoked";
+  | "api_token_revoked"
+  | "account_deleted";
 
 /** Records an auth event after the response; a failure here is only logged. */
 export function logAuthEvent(

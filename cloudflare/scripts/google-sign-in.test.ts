@@ -1,7 +1,5 @@
 // "Continue with Google" against the real migrations (node:sqlite standing in for D1) with
-// Google's endpoints stubbed. Run from cloudflare/:
-//   npx esbuild scripts/google-sign-in.test.ts --bundle --platform=node --format=esm \
-//     --outfile=/tmp/google-sign-in.test.mjs && node /tmp/google-sign-in.test.mjs
+// Google's endpoints stubbed. Run: npm run test:google
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -21,6 +19,7 @@ function d1(sqlite: DatabaseSync): D1Database {
       bind: (...next: any[]) => make(next),
       first: async () => sqlite.prepare(sql).get(...values) ?? null,
       run: async () => sqlite.prepare(sql).run(...values),
+      all: async () => ({ results: sqlite.prepare(sql).all(...values) }),
     });
     return make([]);
   };
@@ -44,15 +43,20 @@ function setup() {
     await Promise.all(pending);
     return response;
   };
-  const start = async () => {
-    const response = await get("/api/auth/google");
+  const start = async (query = "") => {
+    const response = await get(`/api/auth/google${query}`);
     return { url: new URL(response.headers.get("location")!), cookie: response.headers.getSetCookie()[0]!.split(";")[0]! };
   };
-  const signIn = async () => {
-    const { url, cookie } = await start();
+  const signIn = async (query = "") => {
+    const { url, cookie } = await start(query);
     return get(`/api/auth/google/callback?code=good&state=${url.searchParams.get("state")}`, cookie);
   };
   return { sqlite, env, get, start, signIn };
+}
+
+function openSignups(t: ReturnType<typeof setup>) {
+  t.env.STRIPE_SECRET_KEY = "sk_test_x";
+  t.sqlite.exec("INSERT INTO instance_settings (key, value_json) VALUES ('signup_mode', '\"open\"')");
 }
 
 let tokenRequest: URLSearchParams | null = null;
@@ -94,13 +98,50 @@ const tests: Record<string, () => Promise<void>> = {
     assert.ok(sessionCookieOf(await t.signIn()));
     assert.equal(t.sqlite.prepare("SELECT count(*) AS n FROM auth_events WHERE event_type = 'login_success'").get()!.n, 2);
   },
-  "never creates an account": async () => {
+  "creates no account while sign-ups are closed": async () => {
     const t = setup();
     stubGoogle({ sub: "g-2", email: "stranger@example.com", email_verified: true });
     const response = await t.signIn();
     assert.equal(response.headers.get("location"), "/login?error=google_no_account");
     assert.equal(sessionCookieOf(response), undefined);
     assert.equal(t.sqlite.prepare("SELECT count(*) AS n FROM users").get()!.n, 1);
+  },
+  "creates a verified, password-less account when sign-ups are open": async () => {
+    const t = setup();
+    openSignups(t);
+    stubGoogle({ sub: "g-2", email: "customer@example.com", email_verified: true });
+    const response = await t.signIn("?plan=team-yearly");
+    assert.equal(response.headers.get("location"), "/pricing?start=team-yearly");
+    assert.ok(sessionCookieOf(response));
+    const row = t.sqlite.prepare("SELECT * FROM users WHERE email = 'customer@example.com'").get()!;
+    assert.equal(row.google_id, "g-2");
+    assert.equal(row.password_hash, null);
+    assert.ok(row.email_verified_at);
+    assert.equal(row.is_admin, 0);
+    assert.equal(row.plan_status, "incomplete");
+    // Coming back is a plain sign-in, whatever plan is in the link.
+    assert.equal((await t.signIn("?plan=team")).headers.get("location"), "/dashboard");
+
+    stubGoogle({ sub: "g-3", email: "other@example.com", email_verified: true });
+    assert.equal((await t.signIn("?plan=https://evil.example")).headers.get("location"), "/dashboard");
+  },
+  "never creates the first account": async () => {
+    const t = setup();
+    openSignups(t);
+    t.sqlite.exec("DELETE FROM users");
+    stubGoogle(owner);
+    assert.equal((await t.signIn()).headers.get("location"), "/login?error=google_no_account");
+    assert.equal(t.sqlite.prepare("SELECT count(*) AS n FROM users").get()!.n, 0);
+  },
+  "does not link an account whose email was never verified": async () => {
+    const t = setup();
+    openSignups(t);
+    t.sqlite.exec("INSERT INTO users (email, password_hash) VALUES ('victim@example.com', 'attacker')");
+    stubGoogle({ sub: "g-4", email: "victim@example.com", email_verified: true });
+    const response = await t.signIn();
+    assert.equal(response.headers.get("location"), "/login?error=google_verify_first");
+    assert.equal(sessionCookieOf(response), undefined);
+    assert.equal(t.sqlite.prepare("SELECT google_id FROM users WHERE email = 'victim@example.com'").get()!.google_id, null);
   },
   "refuses the right email under a different Google id once linked": async () => {
     const t = setup();

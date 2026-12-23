@@ -45,7 +45,7 @@ function hideSection(containingId) {
 
 function renderSetup(data) {
   const bad = /never run|overdue|failed|review|stuck|reconnect|no owner/i;
-  const warn = /held|80%|90%|paused/i;
+  const warn = /held|80%|90%|paused|stripe|sign-ups are open/i;
   document.getElementById('setup-checks').innerHTML = data.problems.length
     ? data.problems.map((p) => checkItem(bad.test(p) ? 'error' : warn.test(p) ? 'warn' : 'ok', p)).join('')
     : checkItem('ok', 'No problems right now', '');
@@ -53,6 +53,21 @@ function renderSetup(data) {
   document.getElementById('setup-platforms').innerHTML = adapters
     .map((id) => `<span class="admin-chip is-on">✓ ${escapeHtml(PLATFORM_META[id]?.label || id)}</span>`)
     .join('');
+}
+
+function renderBusiness(b) {
+  const rate = b.trials.conversionRate == null ? '—' : `${Math.round(b.trials.conversionRate * 100)}%`;
+  const mix = Object.entries(b.planMix).map(([name, n]) => `${name} ${n}`).join(' · ');
+  document.getElementById('business-tiles').innerHTML = [
+    tile('Est. monthly revenue', `$${b.mrrUsd.toFixed(2)}`, mix || 'No paying customers yet'),
+    tile('Paying customers', b.paying, b.past_due ? `${b.past_due} with a failed payment` : ''),
+    tile('On free trial', b.trialing),
+    tile('Trial → paid', rate, `${b.trials.converted} of ${b.trials.ended} finished trials (90 days)`),
+    tile('Signups', b.signups_7d, `last 7 days · ${b.signups_30d} in 30 days`),
+    tile('Cancellations', b.canceledThisMonth, `ended this month · ${b.cancelling} cancelling at period end`),
+  ].join('');
+  document.getElementById('business-note').textContent =
+    `${b.accounts_total} accounts in total, ${b.never_started} never started a trial. Counts exclude admins and logins given access by hand; revenue uses list prices (a yearly plan counts as a twelfth).`;
 }
 
 function renderScheduler(scheduler, posts) {
@@ -340,13 +355,13 @@ async function loadOverview() {
     renderEmail(data.email || { configured: false, deliveries: [] });
     renderBackups(data.backups);
     renderVersion(data.version);
+    if (data.business) renderBusiness(data.business);
+    else hideSection('business-tiles'); // nothing is sold without Stripe
   } catch (err) {
     document.getElementById('overview-loading').textContent = 'Failed to load the overview.';
     showToast(err.message);
     return;
   }
-  // Not ported: business tiles (single-owner instance, no billing).
-  hideSection('business-tiles');
 }
 
 const testEmailForm = document.getElementById('test-email-form');

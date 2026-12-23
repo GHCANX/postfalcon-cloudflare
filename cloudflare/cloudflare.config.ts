@@ -23,7 +23,7 @@ export default defineConfig(({ mode }) => {
       domains: isStaging ? ["socialmedia.endlesscarousel.pink"] : [],
       assets: {
         notFoundHandling: "none",
-        runWorkerFirst: ["/", "/login", "/setup", "/signup", "/forgot-password", "/reset-password", "/dashboard", "/analytics", "/accounts", "/settings", "/admin", "/admin/overview", "/admin/platforms", "/admin/activity", "/admin/settings", "/robots.txt", "/api/*", "/uploads/*", "/mcp", "/healthz"],
+        runWorkerFirst: ["/", "/login", "/setup", "/signup", "/forgot-password", "/reset-password", "/pricing", "/terms", "/privacy", "/dashboard", "/analytics", "/accounts", "/settings", "/admin", "/admin/overview", "/admin/platforms", "/admin/activity", "/admin/settings", "/robots.txt", "/api/*", "/uploads/*", "/mcp", "/healthz"],
       },
       env: {
         APP_PROFILE: bindings.text("self-hosted-single-user"),
@@ -63,7 +63,7 @@ export default defineConfig(({ mode }) => {
           // Advance this suffix deliberately when a Workflow code change must
           // take effect, retaining old definitions only until their instances
           // have drained or been explicitly inspected.
-          name: `postfalcon-${suffix}-post-delivery-v16`,
+          name: `postfalcon-${suffix}-post-delivery-v17`,
           concurrency: { limit: 10 },
           limits: { steps: 60 },
           defaultRetention: {

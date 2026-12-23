@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 
 import { type AppEnv, requireAuth } from "../lib/auth";
+import { canUsePlatform, notEntitled } from "../lib/billing";
 import { isVideoType } from "../lib/media";
 import { storeImage } from "./media";
 import {
@@ -229,6 +230,9 @@ postRoutes.post("/", async (context) => {
     .all<{ id: number; platform: string }>();
   if (accounts.results.length === 0) return context.json({ error: "invalid social_account_id" }, 400);
 
+  // Without a running plan only the free platforms can be posted to.
+  if (accounts.results.some((account) => !canUsePlatform(context.env, user, account.platform))) return context.json(notEntitled(user), 402);
+
   let files: { id: number; r2_key: string; content_type: string; byte_size: number }[] = [];
   if (mediaIds.length > 0) {
     const found = await database
@@ -412,6 +416,8 @@ postRoutes.patch("/:id", async (context) => {
       : body.scheduled_for !== undefined
         ? parseDatetime(body.scheduled_for)
         : current.scheduled_for;
+  // Without a running plan a paid platform's post can be drafted or cancelled, not queued.
+  if (finalStatus === "scheduled" && !canUsePlatform(context.env, user, current.platform)) return context.json(notEntitled(user), 402);
   if (finalStatus === "scheduled" && finalTime === null) {
     return context.json(invalid([{ path: "scheduled_for", message: "a scheduled post needs a scheduled_for" }]), 400);
   }

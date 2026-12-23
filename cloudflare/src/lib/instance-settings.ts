@@ -1,7 +1,7 @@
 // Port of lib/instanceSettings.js for D1. instance_settings stores one
 // JSON-encoded value per key. The Worker profile has no public site, logo
-// upload, sign-up modes or invites, so only site_name and alert_emails are
-// supported here.
+// upload or invites: only site_name, alert_emails and signup_mode ('open' or
+// closed, see lib/signups.ts) are supported here.
 
 export const DEFAULT_SITE_NAME = "Postfalcon";
 

@@ -15,6 +15,9 @@
     "typecheck": "npm run build:ui && npm run types && tsc --noEmit",
     "d1:migrate:staging": "cf d1 migrations apply 153ee2ab-906e-4dd9-a41c-52bfc4c8bbdc --dir migrations",
     "d1:migrate:production": "cf d1 migrations apply postfalcon-production --dir migrations",
+    "stripe:setup": "node --experimental-strip-types scripts/stripe-setup.ts",
+    "test:billing": "esbuild scripts/billing.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/billing.test.mjs --log-level=warning && node --no-warnings node_modules/.cache/billing.test.mjs",
+    "test:google": "esbuild scripts/google-sign-in.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/google-sign-in.test.mjs --log-level=warning && node --no-warnings node_modules/.cache/google-sign-in.test.mjs",
     "build:ui": "node scripts/build-ui.mjs"
   },
   "dependencies": {

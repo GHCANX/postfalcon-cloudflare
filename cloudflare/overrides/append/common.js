@@ -106,11 +106,11 @@ apiUpload = function apiUpload(path, formData, onProgress) {
   return uploadMediaInChunks(formData, files, onProgress);
 };
 
-// Single-owner Worker profile: the Docker sidebar's Customers link and the
-// "Activity & billing" label don't apply (no Stripe, no customer accounts).
+// The Docker sidebar's Customers page isn't ported, and "Activity & billing"
+// is only true once Stripe is set up (src/routes/pages.ts marks the page).
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('a[href="/admin/customers"]').forEach((a) => a.remove());
   document.querySelectorAll('a[href="/admin/activity"]').forEach((a) => {
-    if (a.textContent.includes('billing')) a.textContent = 'Activity';
+    if (!('billingEnabled' in document.documentElement.dataset) && a.textContent.includes('billing')) a.textContent = 'Activity';
   });
 });

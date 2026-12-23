@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 
 import { type AppEnv, requireAuth } from "../lib/auth";
+import { connectRefusal } from "../lib/billing";
 import { isPlatformPaused } from "../lib/platform-settings";
 
 /**
@@ -101,6 +102,8 @@ connectRoutes.post("/bluesky/connect", async (context) => {
 
   const userId = context.get("user").id;
   const displayName = session.data.handle ? `@${session.data.handle}` : handle;
+  const refusal = await connectRefusal(context.env, context.get("user"), "bluesky", session.data.did);
+  if (refusal) return context.json(refusal, 402);
   const saved = await saveAccount(context.env.DB, userId, "bluesky", displayName, session.data.did, appPassword, {});
   if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, userId, "bluesky", saved.id);
   return context.json({ id: saved.id, display_name: displayName }, 201);
@@ -143,6 +146,8 @@ connectRoutes.post("/telegram/connect", async (context) => {
 
   const userId = context.get("user").id;
   const displayName = chat.result.title || (chat.result.username ? `@${chat.result.username}` : chatId);
+  const refusal = await connectRefusal(context.env, context.get("user"), "telegram", String(chat.result.id));
+  if (refusal) return context.json(refusal, 402);
   const saved = await saveAccount(context.env.DB, userId, "telegram", displayName, String(chat.result.id), token, {
     botUsername: me.result.username,
     chatType: chat.result.type,

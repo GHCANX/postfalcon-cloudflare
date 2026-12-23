@@ -449,9 +449,7 @@ every step. `cloudflare/README.md` is the operator guide. Everything that matter
   subproject, which is TypeScript + Hono on Workers. Don't edit the Express app as part of the port.
 - **Stack decided:** Workers + Hono, D1 (SQLite) as the source of truth incl. sessions, R2 for media, Workflows for
   scheduled delivery with a per-minute Cron Trigger as reconciliation, Mailgun's HTTP API for all email (no SMTP on
-  Workers). Stripe billing is optional (off without
-  `STRIPE_SECRET_KEY`; `src/lib/billing.ts`, README "Billing (Stripe)"), and every way of creating an account goes
-  through `src/lib/signups.ts`. Deferred: video uploads. Must stay at zero cost: no Containers, no Workers Paid.
+  Workers). Deferred: video uploads, Stripe billing. Must stay at zero cost: no Containers, no Workers Paid.
 - **User's requirements:** downtime during the build is fine, but once live a scheduled post must not be lost to
   downtime; R2 use is hard-capped in code so it can never bill (25 MiB/file, 7 GiB media, 8 GiB total, 100k Class A
   / 1M Class B ops a month — `src/lib/r2-budget.ts`, fails closed); a publish that times out ambiguously is never

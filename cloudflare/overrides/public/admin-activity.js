@@ -1,10 +1,9 @@
 // Admin Activity for the Workers runtime: Server errors, Auth events and
-// Product events, and Billing once Stripe is set up. Page visits is removed
-// (nothing writes page_visits here).
-const billingEnabled = 'billingEnabled' in document.documentElement.dataset;
+// Product events only. Billing (no Stripe in this profile) and Page visits
+// (nothing writes page_visits here) sections are removed from the page.
 document.querySelectorAll('section.admin-section').forEach((section) => {
   const title = section.querySelector('h2');
-  if (title && ((title.textContent.trim() === 'Billing' && !billingEnabled) || title.textContent.trim() === 'Page visits')) section.remove();
+  if (title && (title.textContent.trim() === 'Billing' || title.textContent.trim() === 'Page visits')) section.remove();
 });
 
 const PAGE_SIZE = 25;
@@ -96,41 +95,6 @@ function createAdminSection({ apiPath, formId, bodyId, prevId, nextId, statusId,
 
 function formatDay(value) {
   return value ? new Date(value).toLocaleDateString() : '';
-}
-
-if (billingEnabled) {
-  const billingSection = createAdminSection({
-    apiPath: '/api/admin/billing',
-    formId: 'billing-filter',
-    bodyId: 'billing-body',
-    prevId: 'billing-prev',
-    nextId: 'billing-next',
-    statusId: 'billing-status-text',
-    columns: [
-      { render: (r) => (r.is_admin ? `${r.email} (admin)` : r.email) },
-      { key: 'plan', nowrap: true },
-      { key: 'plan_status', nowrap: true },
-      { render: (r) => formatDay(r.plan_renews_at), nowrap: true },
-      { render: (r) => formatDay(r.plan_cancels_at), nowrap: true },
-      { render: (r) => r.stripe_customer_id || '—', nowrap: true },
-    ],
-  });
-  const reconcileBtn = document.getElementById('billing-reconcile');
-  reconcileBtn.addEventListener(
-    'click',
-    withLoading(reconcileBtn, 'Checking…', async () => {
-      try {
-        const { checked, corrected, failed } = await apiJson('/api/admin/billing/reconcile', { method: 'POST' });
-        showToast(
-          `Checked the ${checked} subscriber${checked === 1 ? '' : 's'} not checked for longest: ${corrected} corrected${failed ? `, ${failed} failed (see the Worker logs)` : ''}.`,
-          failed ? 'warning' : 'success'
-        );
-        billingSection.reload();
-      } catch (err) {
-        showToast(err.message);
-      }
-    })
-  );
 }
 
 createAdminSection({

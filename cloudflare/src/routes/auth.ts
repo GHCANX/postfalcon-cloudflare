@@ -1,8 +1,6 @@
 import { Hono } from "hono";
 
 import { mailConfigured, sendMail } from "../lib/mailer";
-import { billingConfigured, cancelRunningSubscriptions } from "../lib/billing";
-import { signupGate } from "../lib/signups";
 import { type AppEnv, authRateLimit, logAuthEvent, requireAuth } from "../lib/auth";
 import { hex, randomBytes, sha256Hex, timingSafeEqualStrings } from "../lib/crypto";
 import { issueCsrfToken } from "../lib/csrf";
@@ -21,8 +19,7 @@ import {
  * and JSON shapes follow the Docker app (routes/auth.js, routes/users.js) so
  * its browser code can be served unchanged later.
  *
- * Customers can sign up only when billing is set up and an admin opened
- * sign-ups (src/lib/signups.ts). Not ported yet: Google sign-in.
+ * Not ported yet: Google sign-in and account deletion.
  */
 const auth = new Hono<AppEnv>();
 
@@ -54,7 +51,8 @@ auth.get("/csrf-token", async (context) => {
 });
 
 // --- Owner setup -----------------------------------------------------------
-// The first account is created once, by whoever holds the SETUP_TOKEN secret.
+// The instance has exactly one account. It is created once, by whoever holds
+// the SETUP_TOKEN secret, and no other route can create a user.
 
 export async function ownerExists(database: D1Database): Promise<boolean> {
   return (await database.prepare("SELECT 1 AS present FROM users LIMIT 1").first()) !== null;
@@ -102,37 +100,10 @@ auth.post("/setup", authRateLimit, async (context) => {
   return context.json({ id: owner.id, email: owner.email }, 201);
 });
 
-// --- Customer sign-up --------------------------------------------------------
-
-auth.post("/users", authRateLimit, async (context) => {
-  const database = context.env.DB;
-  // The first account is the owner's and needs the setup token.
-  if (!(await ownerExists(database))) return context.json({ error: "signups_closed", message: "This server is not set up yet." }, 403);
-  const gate = await signupGate(context.env);
-  if (!gate.ok) return context.json({ error: gate.error, message: gate.message }, 403);
-
-  const body = await jsonBody(context.req.raw);
-  const email = parseEmail(body.email);
-  if (!email) return context.json(validationError("email", "A valid email address is required"), 400);
-  const password = parseNewPassword(body.password);
-  if (!password) return context.json(validationError("password", "Password must be 8 to 255 characters"), 400);
-
-  const user = await database
-    .prepare("INSERT INTO users (email, password_hash) VALUES (?, ?) ON CONFLICT (email) DO NOTHING RETURNING id, email, created_at")
-    .bind(email, await hashPassword(password))
-    .first<{ id: number; email: string; created_at: number }>();
-  if (!user) return context.json({ error: "email_taken", message: "An account with this email already exists." }, 409);
-  logAuthEvent(context, "signup", { userId: user.id, email: user.email });
-  if (mailConfigured(context.env)) {
-    // The account exists either way; the verify banner can send another.
-    context.executionCtx.waitUntil(
-      sendVerification(context.env, user, new URL(context.req.url).origin).catch((error: unknown) =>
-        console.error(JSON.stringify({ event: "signup_verification_failed", error: String(error) })),
-      ),
-    );
-  }
-  return context.json({ id: user.id, email: user.email, created_at: isoTime(user.created_at) }, 201);
-});
+// Open registration does not exist in the single-owner profile.
+auth.post("/users", (context) =>
+  context.json({ error: "signups_closed", message: "This server does not accept new sign-ups." }, 403),
+);
 
 // --- Sign in / out ---------------------------------------------------------
 
@@ -300,61 +271,13 @@ auth.get("/auth/verify-email", async (context) => {
   return context.redirect("/login?verified=1");
 });
 
-async function sendVerification(env: Env, user: { id: number; email: string }, origin: string) {
-  const token = await createUserToken(env.DB, user.id, "email_verification", VERIFY_TTL_SECONDS);
-  const link = `${origin}/api/auth/verify-email?token=${token}`;
-  return sendMail(env, { to: user.email, subject: "Verify your Postfalcon email", text: `Verify your email:\n${link}`, category: "email_verification", userId: user.id });
-}
-
 auth.post("/auth/resend-verification", requireAuth, authRateLimit, async (context) => {
   const user = context.get("user");
   if (!mailConfigured(context.env)) return context.json({ error: "email_not_configured", message: "Email is not set up on this server." }, 503);
-  const result = await sendVerification(context.env, user, new URL(context.req.url).origin);
+  const token = await createUserToken(context.env.DB, user.id, "email_verification", VERIFY_TTL_SECONDS);
+  const link = `${new URL(context.req.url).origin}/api/auth/verify-email?token=${token}`;
+  const result = await sendMail(context.env, { to: user.email, subject: "Verify your Postfalcon email", text: `Verify your email:\n${link}`, category: "email_verification", userId: user.id });
   return result.status === "sent" ? context.body(null, 204) : context.json({ error: "email_failed", message: "The email could not be sent." }, 502);
-});
-
-// --- Delete account ----------------------------------------------------------
-
-auth.post("/auth/delete-account", requireAuth, authRateLimit, async (context) => {
-  const env = context.env;
-  const user = context.get("user");
-  if (user.isAdmin) return context.json({ error: "admin_account", message: "This is the server's admin account, so it can't be deleted here." }, 403);
-  const body = await jsonBody(context.req.raw);
-  const row = await env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(user.id).first<{ password_hash: string | null }>();
-  if (row?.password_hash && !(await verifyPassword(typeof body.password === "string" ? body.password : "", row.password_hash)).ok) {
-    return context.json({ error: "password is incorrect" }, 401);
-  }
-
-  // Billing stops first. If Stripe can't be reached the account stays, rather
-  // than leave someone being charged for an account they no longer have.
-  if (user.stripeCustomerId && billingConfigured(env)) {
-    try {
-      await cancelRunningSubscriptions(env, user.stripeCustomerId);
-    } catch (error) {
-      console.error(JSON.stringify({ event: "delete_account_cancel_failed", userId: user.id, error: String(error) }));
-      return context.json({ error: "billing_unavailable", message: "We couldn't cancel your subscription just now, so your account wasn't deleted. Please try again in a few minutes." }, 503);
-    }
-  }
-
-  // Everything cascades from the user row except the files in R2: those rows go
-  // to the admin, back-dated, so the media sweeps delete them and free the space.
-  const adminId = "(SELECT min(id) FROM users WHERE is_admin = 1)";
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE media_files SET user_id = ${adminId}, created_at = 0 WHERE user_id = ?`).bind(user.id),
-    env.DB.prepare(`UPDATE media_uploads SET user_id = ${adminId}, created_at = 0 WHERE user_id = ?`).bind(user.id),
-    env.DB.prepare("DELETE FROM users WHERE id = ? AND is_admin = 0").bind(user.id),
-  ]);
-  logAuthEvent(context, "account_deleted", { email: user.email });
-  context.executionCtx.waitUntil(
-    sendMail(env, {
-      to: user.email,
-      subject: "Your Postfalcon account was deleted",
-      text: "Your account and all its data were just deleted. If this wasn't you, contact support immediately.",
-      category: "account_deleted",
-    }).catch(() => undefined),
-  );
-  context.header("Set-Cookie", expiredSessionCookie());
-  return context.body(null, 204);
 });
 
 // --- API token -------------------------------------------------------------

@@ -1,4 +1,4 @@
-// First-run owner setup (Cloudflare profile): served on /setup in place of signup.js.
+// First-run owner setup (Cloudflare profile): replaces the Docker sign-up script.
 // The form also asks for the SETUP_TOKEN secret and posts to /api/setup, which
 // creates the one owner account and signs them in.
 const setupForm = document.getElementById('signup-form');

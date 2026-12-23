@@ -7,7 +7,7 @@ import {
   parseDeliveryParams,
   workflowInstanceId,
 } from "../lib/delivery";
-import { mailConfigured, sendMail } from "../lib/mailer";
+import { adminRecipients, mailConfigured, sendMail } from "../lib/mailer";
 import { deliverWebhook, type WebhookEvent, webhookIdsFor } from "../lib/webhooks";
 import { refreshOne } from "../lib/metrics";
 import { scheduleNextOccurrence } from "../lib/recurrence";
@@ -182,7 +182,7 @@ export class ScheduledPostDelivery extends WorkflowEntrypoint<Env, DeliveryParam
   }
 
   /**
-   * Emails the post's author about something only a person can fix. Retried a couple
+   * Emails the owner(s) about something only a person can fix. Retried a couple
    * of times for Mailgun/network errors; a send that still fails is recorded in
    * email_deliveries and never changes the post.
    */
@@ -192,13 +192,11 @@ export class ScheduledPostDelivery extends WorkflowEntrypoint<Env, DeliveryParam
       await step.do(`email alert ${what.kind}`, { retries: { limit: 2, delay: "30 seconds", backoff: "exponential" } }, async () => {
         const post = await this.env.DB
           .prepare(
-            `SELECT posts.content, posts.review_reason, social_accounts.platform, social_accounts.display_name, social_accounts.reconnect_reason,
-                    users.id AS user_id, users.email, users.is_admin
-               FROM posts JOIN social_accounts ON social_accounts.id = posts.social_account_id
-               JOIN users ON users.id = posts.user_id WHERE posts.id = ? AND users.suspended_at IS NULL`,
+            `SELECT posts.content, posts.review_reason, social_accounts.platform, social_accounts.display_name, social_accounts.reconnect_reason
+               FROM posts JOIN social_accounts ON social_accounts.id = posts.social_account_id WHERE posts.id = ?`,
           )
           .bind(postId)
-          .first<{ content: string; review_reason: string | null; platform: string; display_name: string; reconnect_reason: string | null; user_id: number; email: string; is_admin: number }>();
+          .first<{ content: string; review_reason: string | null; platform: string; display_name: string; reconnect_reason: string | null }>();
         if (!post) return "gone";
         const preview = post.content.length > 120 ? `${post.content.slice(0, 120)}...` : post.content;
         const message =
@@ -206,19 +204,19 @@ export class ScheduledPostDelivery extends WorkflowEntrypoint<Env, DeliveryParam
             ? {
                 category: "post_review_required",
                 subject: `Post #${postId} to ${post.display_name} needs review`,
-                text: `Post #${postId} to ${post.display_name} (${post.platform}) may or may not have been published, so it was not retried.\n\nReason: ${post.review_reason ?? "unknown"}\n\nPost: ${preview}\n\n${
-                  post.is_admin === 1
-                    ? `Check ${post.platform}, then resolve it with POST /api/admin/posts/${postId}/resolve (retry, mark_posted or mark_failed).`
-                    : `Check ${post.platform}. If it is not there, schedule the post again from your calendar; if it is, delete it from the calendar.`
-                }`,
+                text: `Post #${postId} to ${post.display_name} (${post.platform}) may or may not have been published, so it was not retried.\n\nReason: ${post.review_reason ?? "unknown"}\n\nPost: ${preview}\n\nCheck ${post.platform}, then resolve it with POST /api/admin/posts/${postId}/resolve (retry, mark_posted or mark_failed).`,
               }
             : {
                 category: "reconnect_account",
                 subject: `Reconnect ${post.display_name} (${post.platform}) to keep posting`,
                 text: `${post.platform} stopped accepting Postfalcon's access to ${post.display_name}. Scheduled posts to it will fail until you reconnect it.\n\nDetail: ${post.reconnect_reason ?? "unknown"}`,
               };
-        const result = await sendMail(this.env, { to: post.email, userId: post.user_id, ...message });
-        if (result.status === "failed") throw new Error(result.error ?? "send failed");
+        let failure: string | null = null;
+        for (const admin of await adminRecipients(this.env.DB)) {
+          const result = await sendMail(this.env, { to: admin.email, userId: admin.id, ...message });
+          if (result.status === "failed") failure = result.error ?? "send failed";
+        }
+        if (failure) throw new Error(failure);
         return "sent";
       });
     } catch (error) {

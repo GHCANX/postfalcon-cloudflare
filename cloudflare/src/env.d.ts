@@ -23,7 +23,7 @@ interface Env {
   /** Threads app (Meta, separate from the Facebook app) id and secret. */
   THREADS_CLIENT_ID?: string;
   THREADS_CLIENT_SECRET?: string;
-  /** Google OAuth client, shared by "Continue with Google" on the login page, YouTube and Google Business Profile. */
+  /** Google OAuth client, shared by "Continue with Google", YouTube and Google Business Profile. */
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   /** Pinterest app id and secret. */
@@ -44,15 +44,6 @@ interface Env {
   CLOUDFLARE_API_TOKEN?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
   D1_DATABASE_ID?: string;
-  /** Stripe secret key. Setting it turns billing, plan limits and /pricing on (README "Billing (Stripe)"). */
-  STRIPE_SECRET_KEY?: string;
-  /** Signing secret of the Stripe webhook endpoint, printed once by `npm run stripe:setup`. */
-  STRIPE_WEBHOOK_SECRET?: string;
-  /** "true" adds a required Terms tick to Checkout (needs a Terms URL in Stripe's public details). */
-  STRIPE_REQUIRE_TERMS?: string;
-  /** Your own legal pages; /terms and /privacy redirect to them. Needed before taking customers. */
-  TERMS_URL?: string;
-  PRIVACY_URL?: string;
   /** Public origin of this Worker, e.g. https://example.com. Instagram fetches media from `<origin>/uploads/...`. */
   PUBLIC_BASE_URL?: string;
 }

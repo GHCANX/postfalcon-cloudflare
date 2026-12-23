@@ -2,8 +2,7 @@ import { type Context, Hono } from "hono";
 
 import { type AppEnv, requireAuth } from "../lib/auth";
 import { consumeOAuthState, createOAuthState, publicOrigin, sanitizeUrl } from "../lib/oauth";
-import { type AccountUpsert, upsertAccount } from "../lib/accounts";
-import { canUsePlatform, connectRefusal } from "../lib/billing";
+import { upsertAccount } from "../lib/accounts";
 import { freshAccessToken, loadAccountTokens, saveAccountTokens } from "../lib/oauth-refresh";
 import { base64Url, randomBytes } from "../lib/crypto";
 import { GRAPH } from "../platforms/instagram";
@@ -22,14 +21,8 @@ import { isPlatformEnabled, isPlatformPaused } from "../lib/platform-settings";
  */
 export const oauthRoutes = new Hono<AppEnv>();
 oauthRoutes.use("*", requireAuth);
-// A paid platform without a running plan: say so before the platform's own sign-in, not after.
-oauthRoutes.get("/:platform/connect", async (context, next) => {
-  if (!canUsePlatform(context.env, context.get("user"), context.req.param("platform"))) return context.redirect(PLAN_LIMIT_PAGE);
-  await next();
-});
 
 const TIMEOUT_MS = 10_000;
-const PLAN_LIMIT_PAGE = "/accounts?error=plan_limit";
 const MASTODON_SCOPE = "read write";
 const INSTANCE_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
@@ -146,7 +139,7 @@ oauthRoutes.get("/mastodon/callback", async (context) => {
       return context.text("Failed to fetch Mastodon account details.", 502);
     }
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "mastodon",
       displayName: `@${account.username}@${instance}`,
@@ -155,7 +148,15 @@ oauthRoutes.get("/mastodon/callback", async (context) => {
       metadata: { instance },
       avatarUrl: sanitizeUrl(account.avatar),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) {
+      context.executionCtx.waitUntil(
+        context.env.DB
+          .prepare("INSERT INTO product_events (user_id, event_name, metadata_json) VALUES (?, 'social_account_connected', ?)")
+          .bind(user.id, JSON.stringify({ platform: "mastodon", socialAccountId: saved.id }))
+          .run()
+          .catch(() => undefined),
+      );
+    }
   } catch (error) {
     console.error(JSON.stringify({ event: "mastodon_callback_failed", instance, error: String(error) }));
     return context.text("Could not complete the Mastodon connection. Please try again.", 502);
@@ -171,14 +172,6 @@ function recordConnected(database: D1Database, executionCtx: { waitUntil(promise
       .run()
       .catch(() => undefined),
   );
-}
-
-/** Stores a connected account, unless it is a new one the user's plan has no room for (returns false). */
-async function connectAccount(context: Context<AppEnv>, account: AccountUpsert): Promise<boolean> {
-  if (await connectRefusal(context.env, context.get("user"), account.platform, account.externalId)) return false;
-  const saved = await upsertAccount(context.env.DB, account);
-  if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, account.userId, account.platform, saved.id);
-  return true;
 }
 
 async function getJson(url: string, init: RequestInit = {}): Promise<{ ok: boolean; status: number; data: Record<string, any> }> {
@@ -245,25 +238,25 @@ oauthRoutes.get("/facebook/callback", async (context) => {
     if (pageList.length === 0) return context.redirect("/accounts?error=facebook_no_pages");
 
     let connected = 0;
-    let refused = false;
     for (const page of pageList) {
       if (on.facebook) {
-        if (await connectAccount(context, {
+        const saved = await upsertAccount(context.env.DB, {
           userId: user.id,
           platform: "facebook",
           displayName: page.name,
           externalId: page.id,
           accessToken: page.access_token,
           avatarUrl: sanitizeUrl(page.picture?.data?.url),
-        })) connected += 1;
-        else refused = true;
+        });
+        if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "facebook", saved.id);
+        connected += 1;
       }
       if (!on.instagram) continue;
       const linked = await getJson(`${GRAPH}/${page.id}?fields=instagram_business_account&access_token=${encodeURIComponent(page.access_token)}`);
       const igId = linked.ok ? linked.data.instagram_business_account?.id : undefined;
       if (typeof igId !== "string") continue;
       const info = await getJson(`${GRAPH}/${igId}?fields=username,profile_picture_url&access_token=${encodeURIComponent(page.access_token)}`);
-      if (await connectAccount(context, {
+      const saved = await upsertAccount(context.env.DB, {
         userId: user.id,
         platform: "instagram",
         displayName: typeof info.data.username === "string" ? `@${info.data.username}` : `Instagram (${page.name})`,
@@ -271,10 +264,10 @@ oauthRoutes.get("/facebook/callback", async (context) => {
         accessToken: page.access_token,
         metadata: { pageId: page.id, pageName: page.name },
         avatarUrl: sanitizeUrl(info.data.profile_picture_url),
-      })) connected += 1;
-      else refused = true;
+      });
+      if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "instagram", saved.id);
+      connected += 1;
     }
-    if (refused) return context.redirect(PLAN_LIMIT_PAGE);
     if (connected === 0) return context.redirect("/accounts?error=instagram_none_linked");
   } catch (error) {
     console.error(JSON.stringify({ event: "facebook_callback_failed", error: String(error) }));
@@ -338,7 +331,7 @@ oauthRoutes.get("/tiktok/callback", async (context) => {
     const externalId = profile?.open_id ?? token.data.open_id;
     if (typeof externalId !== "string") return context.text("Failed to fetch your TikTok profile.", 502);
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "tiktok",
       displayName: typeof profile?.display_name === "string" && profile.display_name ? `@${profile.display_name}` : "TikTok",
@@ -348,7 +341,7 @@ oauthRoutes.get("/tiktok/callback", async (context) => {
       tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
       avatarUrl: sanitizeUrl(profile?.avatar_url),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "tiktok", saved.id);
   } catch (error) {
     console.error(JSON.stringify({ event: "tiktok_callback_failed", error: String(error) }));
     return context.text("Could not complete the TikTok connection. Please try again.", 502);
@@ -458,7 +451,7 @@ oauthRoutes.get("/threads/callback", async (context) => {
     const profile = await getJson(profileUrl.toString());
     if (!profile.ok || typeof profile.data.id !== "string") return context.text("Failed to fetch the Threads profile.", 502);
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "threads",
       displayName: typeof profile.data.username === "string" ? `@${profile.data.username}` : "Threads account",
@@ -467,7 +460,7 @@ oauthRoutes.get("/threads/callback", async (context) => {
       tokenExpiresAt: typeof long.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + long.data.expires_in : null,
       avatarUrl: sanitizeUrl(profile.data.threads_profile_picture_url),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "threads", saved.id);
   } catch (error) {
     console.error(JSON.stringify({ event: "threads_callback_failed", error: String(error) }));
     return context.text("Could not complete the Threads connection. Please try again.", 502);
@@ -528,7 +521,7 @@ oauthRoutes.get("/youtube/callback", async (context) => {
     const channel = (Array.isArray(channels.data.items) ? channels.data.items[0] : undefined) as Record<string, any> | undefined;
     if (!channel || typeof channel.id !== "string") return context.text("That Google account does not have a YouTube channel.", 502);
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "youtube",
       displayName: typeof channel.snippet?.title === "string" && channel.snippet.title ? channel.snippet.title : "YouTube channel",
@@ -538,7 +531,7 @@ oauthRoutes.get("/youtube/callback", async (context) => {
       tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
       avatarUrl: sanitizeUrl(channel.snippet?.thumbnails?.default?.url),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "youtube", saved.id);
   } catch (error) {
     console.error(JSON.stringify({ event: "youtube_callback_failed", error: String(error) }));
     return context.text("Could not complete the YouTube connection. Please try again.", 502);
@@ -597,7 +590,7 @@ oauthRoutes.get("/linkedin/callback", async (context) => {
     const profile = await getJson("https://api.linkedin.com/v2/userinfo", { headers: { Authorization: `Bearer ${token.data.access_token}` } });
     if (typeof profile.data.sub !== "string") return context.text("LinkedIn did not return a usable profile.", 502);
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "linkedin",
       displayName: typeof profile.data.name === "string" && profile.data.name ? profile.data.name : "LinkedIn account",
@@ -606,7 +599,7 @@ oauthRoutes.get("/linkedin/callback", async (context) => {
       tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
       avatarUrl: sanitizeUrl(profile.data.picture),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "linkedin", saved.id);
   } catch (error) {
     console.error(JSON.stringify({ event: "linkedin_callback_failed", error: String(error) }));
     return context.text("Could not complete the LinkedIn connection. Please try again.", 502);
@@ -679,7 +672,7 @@ oauthRoutes.get("/pinterest/callback", async (context) => {
     const previous = existing ? (JSON.parse(existing.metadata_json) as Record<string, unknown>) : {};
     const metadata = previous.board_id ? previous : { board_id: chosen.id, board_name: chosen.name };
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "pinterest",
       displayName: profile.data.username,
@@ -690,7 +683,7 @@ oauthRoutes.get("/pinterest/callback", async (context) => {
       metadata,
       avatarUrl: sanitizeUrl(profile.data.profile_image),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "pinterest", saved.id);
   } catch (error) {
     console.error(JSON.stringify({ event: "pinterest_callback_failed", error: String(error) }));
     return context.text("Could not complete the Pinterest connection. Please try again.", 502);
@@ -812,7 +805,7 @@ oauthRoutes.get("/x/callback", async (context) => {
       return context.text(me.status === 402 ? "X refused the request because the developer account has no API credits. Add credits in the X developer console and try again." : "X did not return a usable account profile.", 502);
     }
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "x",
       displayName: typeof profile.username === "string" ? `@${profile.username}` : "X account",
@@ -822,7 +815,7 @@ oauthRoutes.get("/x/callback", async (context) => {
       tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
       avatarUrl: sanitizeUrl(profile.profile_image_url),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "x", saved.id);
   } catch (error) {
     console.error(JSON.stringify({ event: "x_callback_failed", error: String(error) }));
     return context.text("Could not complete the X connection. Please try again.", 502);
@@ -873,7 +866,7 @@ oauthRoutes.get("/reddit/callback", async (context) => {
     const me = await getJson(`${REDDIT_API}/api/v1/me?raw_json=1`, { headers: redditHeaders(token.data.access_token) });
     if (typeof me.data.id !== "string" || typeof me.data.name !== "string") return context.text("Reddit did not return a usable account profile.", 502);
 
-    const connected = await connectAccount(context, {
+    const saved = await upsertAccount(context.env.DB, {
       userId: user.id,
       platform: "reddit",
       displayName: `u/${me.data.name}`,
@@ -884,7 +877,7 @@ oauthRoutes.get("/reddit/callback", async (context) => {
       metadata: { username: me.data.name },
       avatarUrl: sanitizeUrl(me.data.icon_img),
     });
-    if (!connected) return context.redirect(PLAN_LIMIT_PAGE);
+    if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "reddit", saved.id);
   } catch (error) {
     console.error(JSON.stringify({ event: "reddit_callback_failed", error: String(error) }));
     return context.text("Could not complete the Reddit connection. Please try again.", 502);
@@ -922,8 +915,8 @@ oauthRoutes.get("/reddit/accounts/:id/subreddits/:name", async (context) => {
 // Google has approved the project for these APIs.
 
 const BUSINESS_SCOPE = "https://www.googleapis.com/auth/business.manage";
-// Each new location takes up to four D1 queries; the Free plan allows 50 per request.
-const MAX_BUSINESS_LOCATIONS = 10;
+// Each new location takes three D1 queries; the Free plan allows 50 per request.
+const MAX_BUSINESS_LOCATIONS = 12;
 
 oauthRoutes.get("/google-business/connect", async (context) => {
   if (!(await isPlatformEnabled(context.env.DB, "google_business"))) return context.text("Not found", 404);
@@ -969,9 +962,8 @@ oauthRoutes.get("/google-business/callback", async (context) => {
 
     const { locations, more } = await listBusinessLocations(token.data.access_token, MAX_BUSINESS_LOCATIONS);
     if (locations.length === 0) return context.redirect("/accounts?error=google_business_no_locations");
-    let refused = false;
     for (const location of locations) {
-      const connected = await connectAccount(context, {
+      const saved = await upsertAccount(context.env.DB, {
         userId: user.id,
         platform: "google_business",
         displayName: location.title,
@@ -981,10 +973,8 @@ oauthRoutes.get("/google-business/callback", async (context) => {
         tokenExpiresAt: typeof token.data.expires_in === "number" ? Math.floor(Date.now() / 1000) + token.data.expires_in : null,
         metadata: { account: location.account, location: location.location, language_code: location.languageCode },
       });
-      // A location already connected still gets its new token when the plan has no room for more.
-      if (!connected) refused = true;
+      if (saved.inserted) recordConnected(context.env.DB, context.executionCtx, user.id, "google_business", saved.id);
     }
-    if (refused) return context.redirect(PLAN_LIMIT_PAGE);
     if (more) return context.redirect("/accounts?error=google_business_more_locations");
   } catch (error) {
     console.error(JSON.stringify({ event: "google_business_callback_failed", error: String(error) }));

@@ -8,8 +8,6 @@
     google_unverified: "That Google account's email address isn't verified.",
     google_no_account:
       "That Google account doesn't match an account here. Choose the Google account that uses your login email, or log in with your password.",
-    google_verify_first:
-      "There is an account with that email, but its address isn't verified yet. Log in with your password and verify it first.",
     suspended: 'This account is suspended. Contact the site admin.',
   };
   const code = new URLSearchParams(window.location.search).get('error');

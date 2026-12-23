@@ -48,8 +48,7 @@ const viewsDir = join(repo, "views");
 const entries = [];
 for (const [dir, prefix] of [[viewsDir, ""], [join(viewsDir, "partials"), "partials/"]]) {
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".ejs"))) {
-    // The Worker passes the public address as a local instead of the Docker app's BASE_URL.
-    const source = readFileSync(join(dir, file), "utf8").replaceAll("process.env.BASE_URL", "baseUrl");
+    const source = readFileSync(join(dir, file), "utf8");
     const render = ejs.compile(source, { client: true, compileDebug: false, _with: false, filename: join(dir, file) });
     entries.push(`  ${JSON.stringify(prefix + file.replace(/\.ejs$/, ""))}: ${withoutWith(render.toString())},`);
   }

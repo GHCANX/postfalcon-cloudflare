@@ -27,6 +27,24 @@ export function createMcpServer(call: ApiCall): McpServer {
     body: JSON.stringify(body),
   });
 
+  const platformOptions = {
+    reddit_options: z
+      .object({
+        subreddit: z.string().optional().describe("Subreddit name without r/; omit to post to the account's own profile"),
+        title: z.string().max(300).optional().describe("Post title; defaults to the first line of the content"),
+        url: z.string().url().optional().describe("Makes this a link post"),
+      })
+      .optional()
+      .describe("Only for Reddit accounts"),
+    google_business_options: z
+      .object({
+        action_type: z.enum(["BOOK", "ORDER", "SHOP", "LEARN_MORE", "SIGN_UP", "CALL"]).optional().describe("Button under the post"),
+        url: z.string().url().optional().describe("The button's link (every button except CALL needs one)"),
+      })
+      .optional()
+      .describe("Only for Google Business Profile accounts"),
+  };
+
   const server = new McpServer({ name: "postfalcon", version: "1.0.0" });
 
   server.tool("list_accounts", "List the connected social media accounts available to post to", {}, async () =>
@@ -71,6 +89,7 @@ export function createMcpServer(call: ApiCall): McpServer {
       content: z.string().min(1).describe("The text content of the post"),
       scheduled_for: z.string().datetime().optional().describe("ISO 8601 UTC datetime to schedule the post for; omit to save as a draft instead"),
       publish_now: z.boolean().optional().describe("true to publish immediately (within a minute) instead of scheduling; leave out scheduled_for"),
+      ...platformOptions,
     },
     async (input) => textResult(await api("/api/v1/posts", json("POST", input))),
   );
@@ -83,6 +102,7 @@ export function createMcpServer(call: ApiCall): McpServer {
       content: z.string().min(1).optional(),
       status: z.enum(["draft", "scheduled", "canceled"]).optional(),
       scheduled_for: z.string().datetime().nullable().optional().describe("ISO 8601 UTC datetime, or null to unschedule and revert to a draft"),
+      ...platformOptions,
     },
     async ({ post_id, ...updates }) => textResult(await api(`/api/v1/posts/${post_id}`, json("PATCH", updates))),
   );

@@ -2,11 +2,15 @@
 //   npx esbuild scripts/adapters.test.ts --bundle --platform=node --format=esm \
 //     --outfile=/tmp/adapters.test.mjs && node /tmp/adapters.test.mjs
 // Adapters call the global fetch, so the stub below records every request.
+import { refreshRace } from "../src/lib/oauth-refresh";
 import { facebook } from "../src/platforms/facebook";
+import { googleBusiness, listBusinessLocations } from "../src/platforms/google-business";
 import { linkedin, timing as linkedinTiming } from "../src/platforms/linkedin";
 import { pinterest } from "../src/platforms/pinterest";
+import { reddit, subredditInfo, timing as redditTiming } from "../src/platforms/reddit";
 import { threads } from "../src/platforms/threads";
 import { tiktok } from "../src/platforms/tiktok";
+import { x, timing as xTiming } from "../src/platforms/x";
 import { youtube } from "../src/platforms/youtube";
 import type { PublishMedia, PublishPost } from "../src/platforms/types";
 
@@ -361,6 +365,157 @@ const base = (over: Partial<PublishPost>): PublishPost => ({ ...makePost([]), en
   handler = () => jsonResponse({ items: [{ statistics: { viewCount: "100", likeCount: "7", commentCount: "2" } }] });
   const metrics = await youtube.fetchMetrics!({ platformPostId: "yt-1", accessToken: "t", refreshToken: null, tokenExpiresAt: NOW() + 3600, saveTokens: async () => {}, env: ENV, externalAccountId: null, metadata: {} });
   check("youtube metrics", metrics?.views === 100 && metrics.likes === 7 && metrics.comments === 2 && metrics.shares === null);
+}
+
+type Failure = { kind?: string; message?: string; retryAfterSeconds?: number };
+const failure = async (run: Promise<unknown>): Promise<Failure> => run.then(() => ({}), (error: Failure) => error);
+
+// X: text, image with alt text, chunked video with processing, refusals, refresh, metrics opt-in.
+{
+  const env = { ...ENV, X_CLIENT_ID: "xid", X_CLIENT_SECRET: "xsecret" } as unknown as Env;
+  xTiming.secondMs = 0;
+  let states = ["pending", "in_progress", "succeeded"];
+  let tweetStatus = 201;
+  handler = (url) => {
+    if (url.endsWith("/2/tweets")) return tweetStatus === 201 ? jsonResponse({ data: { id: "tw-1" } }, 201) : jsonResponse({ detail: "no" }, tweetStatus);
+    if (url.endsWith("/2/media/upload/initialize")) return jsonResponse({ data: { id: "900" } });
+    if (url.endsWith("/900/append")) return jsonResponse({ data: {} });
+    if (url.endsWith("/900/finalize")) return jsonResponse({ data: { id: "900", processing_info: { state: states.shift(), check_after_secs: 1 } } });
+    if (url.includes("command=STATUS")) return jsonResponse({ data: { processing_info: { state: states.shift() ?? "in_progress", check_after_secs: 1 } } });
+    if (url.endsWith("/2/media/upload")) return jsonResponse({ data: { id: "800" } });
+    if (url.endsWith("/2/media/metadata")) return jsonResponse({}, 500);
+    return null;
+  };
+  reset();
+  check("x text post", (await x.publish(base({ env }))) === "tw-1" && requests.length === 1 && JSON.stringify(body(requests[0])) === JSON.stringify({ text: "adapter test" }));
+  reset();
+  await x.publish(base({ env, media: [{ ...jpeg("a.jpg"), altText: "a cat" }] }));
+  const upload = requests.find((r) => r.url.endsWith("/2/media/upload"))?.body as FormData;
+  check("x image upload category", upload.get("media_category") === "tweet_image");
+  check("x refused alt text doesn't fail the post", body(requests.at(-1)).media.media_ids.join() === "800");
+  reset();
+  await x.publish(base({ env, media: [makeMedia(20 * MIB)] }));
+  const appends = requests.filter((r) => r.url.endsWith("/append")).map((r) => (r.body as FormData).get("segment_index"));
+  check("x video segments cover the file", appends.join() === "0,1,2" && rangeReads.reduce((sum, r) => sum + r.length, 0) === 20 * MIB && wholeReads === 0, JSON.stringify(rangeReads));
+  check("x video waits for processing, then posts", states.length === 0 && body(requests.at(-1)).media.media_ids.join() === "900");
+  states = ["failed"];
+  check("x failed processing is rejected", (await failure(x.publish(base({ env, media: [makeMedia(MIB)] })))).kind === "rejected");
+  states = [];
+  handler = ((inner) => (url: string, init: RequestInit) => (url.endsWith("/900/finalize") ? jsonResponse({ data: { id: "900", processing_info: { state: "pending" } } }) : inner!(url, init)))(handler);
+  reset();
+  check("x slow processing is retried, not posted", (await failure(x.publish(base({ env, media: [makeMedia(MIB)] })))).kind === "transient" && !requests.some((r) => r.url.endsWith("/2/tweets")));
+  reset();
+  check("x five images refused without a call", (await failure(x.publish(base({ env, media: [1, 2, 3, 4, 5].map((n) => jpeg(`${n}.jpg`)) })))).kind === "rejected" && requests.length === 0);
+  check("x video plus image refused", (await failure(x.publish(base({ env, media: [makeMedia(MIB), jpeg("a.jpg")] })))).kind === "rejected");
+  tweetStatus = 503;
+  check("x 503 on create is ambiguous", (await failure(x.publish(base({ env })))).kind === "ambiguous");
+  tweetStatus = 402;
+  check("x no credits is rejected", (await failure(x.publish(base({ env })))).kind === "rejected");
+  tweetStatus = 201;
+
+  // Two deliveries refreshing a single-use token: the refused one uses the token the other saved.
+  refreshRace.waitMs = 0;
+  const publish = handler;
+  let refreshOk = true;
+  handler = (url, init) => (url.endsWith("/2/oauth2/token") ? (refreshOk ? jsonResponse({ access_token: "x2", refresh_token: "r2", expires_in: 7200 }) : jsonResponse({ error: "invalid_request" }, 400)) : publish!(url, init));
+  const expired = { env, refreshToken: "r1", tokenExpiresAt: NOW() - 5 };
+  let rotated: string | null = null;
+  reset();
+  await x.publish(base({ ...expired, saveTokens: async (_access, refresh) => { rotated = refresh; } }));
+  check("x refresh uses Basic auth and saves the rotated token", rotated === "r2" && requests[0]?.headers.authorization === `Basic ${btoa("xid:xsecret")}`);
+  refreshOk = false;
+  let reads = 0;
+  reset();
+  await x.publish(base({ ...expired, reloadTokens: async () => (++reads < 2 ? { accessToken: "token", refreshToken: "r1", tokenExpiresAt: NOW() - 5 } : { accessToken: "x3", refreshToken: "r3", tokenExpiresAt: NOW() + 7000 }) }));
+  check("x lost refresh race uses the saved token", requests.at(-1)?.headers.authorization === "Bearer x3");
+  check("x really revoked token still needs reconnecting", (await failure(x.publish(base({ ...expired, reloadTokens: async () => ({ accessToken: "token", refreshToken: "r1", tokenExpiresAt: NOW() - 5 }) })))).kind === "auth");
+  check("x metrics are off unless opted in", x.metricsEnabled!(env) === false && x.metricsEnabled!({ ...env, X_METRICS: "true" } as unknown as Env) === true);
+  handler = () => jsonResponse({ data: { public_metrics: { impression_count: 50, like_count: 4, reply_count: 1, retweet_count: 2, quote_count: 1 } } });
+  const metrics = await x.fetchMetrics!({ platformPostId: "tw-1", accessToken: "t", refreshToken: null, tokenExpiresAt: NOW() + 3600, saveTokens: async () => {}, env, externalAccountId: null, metadata: {} });
+  check("x metrics", metrics?.views === 50 && metrics.likes === 4 && metrics.comments === 1 && metrics.shares === 3);
+}
+
+// Reddit: profile default, link, flair, image (looked up), gallery, errors, metrics, subreddit info.
+{
+  const metadata = { username: "bob" };
+  redditTiming.lookupMs = 0;
+  let submitReply: unknown = { json: { errors: [], data: { name: "t3_abc", id: "abc", url: "https://www.reddit.com/r/test/comments/abc/hi/" } } };
+  let lookups = 0;
+  let title = "";
+  handler = (url, init) => {
+    if (url.startsWith("https://oauth.reddit.com/api/submit?")) {
+      title = (init.body as URLSearchParams).get("title")!;
+      return jsonResponse(submitReply);
+    }
+    if (url.includes("/api/submit_gallery_post.json")) return jsonResponse({ json: { errors: [], data: { url: "https://www.reddit.com/r/pics/comments/gal1/x/" } } });
+    if (url.includes("/api/media/asset.json")) return jsonResponse({ args: { action: "//s3.example/media", fields: [{ name: "key", value: "k/1" }] }, asset: { asset_id: "as1" } });
+    if (url === "https://s3.example/media") return new Response(null, { status: 201 });
+    if (url.includes("/user/bob/submitted")) {
+      lookups += 1;
+      return jsonResponse({ data: { children: lookups < 2 ? [] : [{ data: { name: "t3_old", title, subreddit: "pics", created_utc: NOW() - 9999 } }, { data: { name: "t3_img", title, subreddit: "Pics", created_utc: NOW() } }] } });
+    }
+    return null;
+  };
+  const form = () => requests.find((r) => r.url.includes("/api/submit?"))!.body as URLSearchParams;
+  reset();
+  check("reddit id from submit", (await reddit.publish(base({ metadata, content: "First line\nMore text" }))) === "t3_abc");
+  check("reddit defaults to the own profile and first-line title", form().get("sr") === "u_bob" && form().get("title") === "First line" && form().get("kind") === "self" && form().get("text") === "First line\nMore text");
+  check("reddit sends its User-Agent", Boolean(requests[0]?.headers["user-agent"]?.includes("postfalcon")));
+  reset();
+  await reddit.publish(base({ metadata, platformOptions: { subreddit: "test", title: "T", url: "https://example.com/", flair_id: "f1", nsfw: true } }));
+  check("reddit link post with flair", form().get("kind") === "link" && form().get("url") === "https://example.com/" && form().get("flair_id") === "f1" && form().get("nsfw") === "true" && form().get("text") === "adapter test");
+  submitReply = { json: { errors: [], data: { user_submitted_page: "https://www.reddit.com/user/bob/submitted/", websocket_url: "wss://x" } } };
+  reset();
+  check("reddit image post id is looked up", (await reddit.publish(base({ metadata, platformOptions: { subreddit: "pics" }, media: [jpeg("a.jpg")] }))) === "t3_img" && form().get("kind") === "image" && form().get("url") === "https://s3.example/media/k/1");
+  lookups = -99;
+  check("reddit image that never appears goes to review", (await failure(reddit.publish(base({ metadata, media: [jpeg("a.jpg")] })))).kind === "ambiguous");
+  reset();
+  check("reddit gallery", (await reddit.publish(base({ metadata, platformOptions: { subreddit: "pics" }, media: [jpeg("a.jpg"), jpeg("b.jpg")] }))) === "t3_gal1" && body(requests.at(-1)).items.length === 2);
+  submitReply = { json: { errors: [["SUBREDDIT_NOTALLOWED", "you aren't allowed to post there.", "sr"]] } };
+  check("reddit refusal inside a 200 is rejected", (await failure(reddit.publish(base({ metadata })))).kind === "rejected");
+  submitReply = { json: { errors: [["RATELIMIT", "Take a break for 4 minutes before trying again.", "ratelimit"]] } };
+  const limited = await failure(reddit.publish(base({ metadata })));
+  check("reddit rate limit is retried after the wait", limited.kind === "transient" && limited.retryAfterSeconds === 270, JSON.stringify(limited));
+  reset();
+  check("reddit video refused without a call", (await failure(reddit.publish(base({ metadata, media: [makeMedia(MIB)] })))).kind === "rejected" && requests.length === 0);
+  handler = () => jsonResponse({ data: { children: [{ data: { score: 12, num_comments: 3, num_crossposts: 1 } }] } });
+  const metrics = await reddit.fetchMetrics!({ platformPostId: "t3_abc", accessToken: "t", refreshToken: null, tokenExpiresAt: NOW() + 3600, saveTokens: async () => {}, env: ENV, externalAccountId: null, metadata });
+  check("reddit metrics", metrics?.views === null && metrics.likes === 12 && metrics.comments === 3 && metrics.shares === 1);
+  handler = (url) =>
+    url.includes("/r/pics/about") ? jsonResponse({ data: { display_name: "pics", title: "Pics", submission_type: "link", over18: false } })
+    : url.includes("link_flair_v2") ? jsonResponse([{ id: "f1", text: "OC" }, { id: "f2", text: "Mods", mod_only: true }])
+    : url.includes("post_requirements") ? jsonResponse({ is_flair_required: true })
+    : url.includes("/r/nope/about") ? new Response(null, { status: 302 })
+    : null;
+  const info = await subredditInfo("t", "pics");
+  check("reddit subreddit info", info?.submission_type === "link" && info.flair_required && info.flairs.map((f) => f.id).join() === "f1", JSON.stringify(info));
+  check("reddit unknown subreddit", (await subredditInfo("t", "nope")) === null);
+}
+
+// Google Business Profile: locations, post with photo and button, refusals.
+{
+  handler = (url) =>
+    url.includes("/v1/accounts?") ? jsonResponse({ accounts: [{ name: "accounts/1" }, { name: "accounts/2" }] })
+    : url.includes("/locations?") ? jsonResponse({ locations: [{ name: "locations/7", title: "Cafe", metadata: { canOperateLocalPost: true } }, { name: "locations/8", title: "Unverified", metadata: {} }] })
+    : url.endsWith("/localPosts") ? jsonResponse({ name: "accounts/1/locations/7/localPosts/5", state: "LIVE" })
+    : null;
+  const { locations } = await listBusinessLocations("t", 12);
+  check("business locations deduplicated and postable only", locations.length === 1 && locations[0]?.account === "accounts/1" && locations[0].title === "Cafe", JSON.stringify(locations));
+  const metadata = { account: "accounts/1", location: "locations/7", language_code: "en-AU" };
+  reset();
+  const id = await googleBusiness.publish(base({ metadata, media: [jpeg("p.jpg", 20_000)], platformOptions: { action_type: "BOOK", url: "https://example.com/" } }));
+  const sent = body(requests[0]);
+  check("business post id", id === "accounts/1/locations/7/localPosts/5" && requests[0]?.url === "https://mybusiness.googleapis.com/v4/accounts/1/locations/7/localPosts");
+  check("business post body", sent.topicType === "STANDARD" && sent.languageCode === "en-AU" && sent.media[0].sourceUrl === "https://pf.example/uploads/p.jpg" && sent.callToAction.actionType === "BOOK" && sent.callToAction.url === "https://example.com/", JSON.stringify(sent));
+  reset();
+  await googleBusiness.publish(base({ metadata, platformOptions: { action_type: "CALL" } }));
+  check("business CALL button has no url", JSON.stringify(body(requests[0]).callToAction) === JSON.stringify({ actionType: "CALL" }));
+  reset();
+  check("business two photos refused without a call", (await failure(googleBusiness.publish(base({ metadata, media: [jpeg("a.jpg", 20_000), jpeg("b.jpg", 20_000)] })))).kind === "rejected" && requests.length === 0);
+  handler = () => jsonResponse({ name: "n", state: "REJECTED" });
+  check("business policy rejection", (await failure(googleBusiness.publish(base({ metadata })))).kind === "rejected");
+  handler = () => jsonResponse({ error: { message: "Quota exceeded" } }, 429);
+  check("business unapproved project is reported", /Quota exceeded/.test((await failure(listBusinessLocations("t", 12))).message ?? ""));
 }
 handler = null;
 

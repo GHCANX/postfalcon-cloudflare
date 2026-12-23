@@ -1,4 +1,4 @@
-import { PublishError } from "../platforms/types";
+import { PublishError, type StoredTokens } from "../platforms/types";
 
 const REFRESH_MARGIN_SECONDS = 120;
 const TIMEOUT_MS = 15_000;
@@ -17,7 +17,19 @@ export async function saveAccountTokens(
     .run();
 }
 
+export async function loadAccountTokens(database: D1Database, accountId: number): Promise<StoredTokens | null> {
+  const row = await database
+    .prepare("SELECT access_token, refresh_token, token_expires_at FROM social_accounts WHERE id = ?")
+    .bind(accountId)
+    .first<{ access_token: string | null; refresh_token: string | null; token_expires_at: number | null }>();
+  return row ? { accessToken: row.access_token ?? "", refreshToken: row.refresh_token, tokenExpiresAt: row.token_expires_at } : null;
+}
+
+/** How long a refused refresh waits for a concurrent one to be saved. Overridable by tests. */
+export const refreshRace = { waitMs: 1500, attempts: 3 };
+
 export type RefreshableAccount = {
+  reloadTokens?: () => Promise<StoredTokens | null>;
   accessToken: string;
   refreshToken: string | null;
   tokenExpiresAt: number | null;
@@ -57,6 +69,17 @@ export async function freshAccessToken(
   if (!response.ok || typeof data.access_token !== "string") {
     const detail = String(data.error_description ?? data.error?.message ?? data.error ?? "unknown").slice(0, 200);
     const refused = response.status === 400 || response.status === 401 || data.error === "invalid_grant";
+    if (refused && account.reloadTokens) {
+      // Two posts due together can both refresh; where refresh tokens are single-use (X), the
+      // second is refused although the account is fine. Use the token the first one saved.
+      for (let attempt = 0; attempt < refreshRace.attempts; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, refreshRace.waitMs));
+        const stored = await account.reloadTokens();
+        if (stored?.accessToken && stored.accessToken !== account.accessToken && stored.tokenExpiresAt !== null && stored.tokenExpiresAt - now > REFRESH_MARGIN_SECONDS) {
+          return stored.accessToken;
+        }
+      }
+    }
     throw new PublishError(refused ? "auth" : "transient", `Token refresh failed (${response.status}): ${detail}`);
   }
 

@@ -1,4 +1,7 @@
+import { BUSINESS_ACTIONS } from "../platforms/google-business";
+import { REDDIT_MAX_TITLE } from "../platforms/reddit";
 import { iso } from "../routes/accounts";
+import { sanitizeUrl } from "./oauth";
 
 export const USER_SETTABLE_STATUSES = ["draft", "scheduled", "canceled"] as const;
 export const REPEAT_INTERVALS = ["daily", "weekly", "monthly"] as const;
@@ -107,6 +110,30 @@ function flag(value: unknown, path: string, errors: ValidationFailure[]): boolea
   return value === true;
 }
 
+function objectOption(value: unknown, path: string, errors: ValidationFailure[]): Record<string, unknown> | null {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  errors.push({ path, message: "must be an object" });
+  return null;
+}
+
+/** A trimmed optional string; empty counts as not given. */
+function textOption(value: unknown, path: string, max: number, errors: ValidationFailure[]): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.trim().length > max) {
+    errors.push({ path, message: `must be text of up to ${max} characters` });
+    return undefined;
+  }
+  return value.trim() || undefined;
+}
+
+function urlOption(value: unknown, path: string, errors: ValidationFailure[]): string | undefined {
+  const text = textOption(value, path, 2000, errors);
+  if (text === undefined) return undefined;
+  const url = sanitizeUrl(text);
+  if (!url) errors.push({ path, message: "must be an http(s) link" });
+  return url ?? undefined;
+}
+
 /** Per-platform composer settings, validated the way the Docker schemas do. */
 export function parsePlatformOptions(
   body: Record<string, unknown>,
@@ -157,6 +184,38 @@ export function parsePlatformOptions(
         ...(typeof input.privacy_status === "string" ? { privacy_status: input.privacy_status } : {}),
         made_for_kids: flag(input.made_for_kids, "youtube_options.made_for_kids", errors),
       };
+    }
+  }
+
+  if (body.reddit_options !== undefined) {
+    const input = objectOption(body.reddit_options, "reddit_options", errors);
+    if (input) {
+      const subreddit = textOption(input.subreddit, "reddit_options.subreddit", 30, errors)?.replace(/^\/?r\//i, "").replace(/^\/?u(ser)?\//i, "u_");
+      if (subreddit && !/^(u_[A-Za-z0-9_-]{3,20}|[A-Za-z0-9][A-Za-z0-9_]{1,20})$/.test(subreddit)) errors.push({ path: "reddit_options.subreddit", message: "not a valid subreddit name" });
+      const title = textOption(input.title, "reddit_options.title", REDDIT_MAX_TITLE, errors);
+      const url = urlOption(input.url, "reddit_options.url", errors);
+      const flairId = textOption(input.flair_id, "reddit_options.flair_id", 36, errors);
+      const flairText = textOption(input.flair_text, "reddit_options.flair_text", 64, errors);
+      options.reddit = {
+        ...(subreddit ? { subreddit } : {}),
+        ...(title ? { title } : {}),
+        ...(url ? { url } : {}),
+        ...(flairId ? { flair_id: flairId } : {}),
+        ...(flairText ? { flair_text: flairText } : {}),
+        nsfw: flag(input.nsfw, "reddit_options.nsfw", errors),
+        spoiler: flag(input.spoiler, "reddit_options.spoiler", errors),
+      };
+    }
+  }
+
+  if (body.google_business_options !== undefined) {
+    const input = objectOption(body.google_business_options, "google_business_options", errors);
+    if (input) {
+      const action = textOption(input.action_type, "google_business_options.action_type", 20, errors);
+      if (action && !(BUSINESS_ACTIONS as readonly string[]).includes(action)) errors.push({ path: "google_business_options.action_type", message: `must be one of ${BUSINESS_ACTIONS.join(", ")}` });
+      const url = urlOption(input.url, "google_business_options.url", errors);
+      if (action && action !== "CALL" && !url) errors.push({ path: "google_business_options.url", message: "this button needs a link" });
+      options.google_business = { ...(action ? { action_type: action, ...(url && action !== "CALL" ? { url } : {}) } : {}) };
     }
   }
   return options;

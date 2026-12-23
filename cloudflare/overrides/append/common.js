@@ -114,3 +114,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (a.textContent.includes('billing')) a.textContent = 'Activity';
   });
 });
+
+// Worker-only platform, so the shared badge table doesn't have it.
+PLATFORM_META.google_business = { label: 'G', color: '#4285F4' };

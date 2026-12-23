@@ -3,7 +3,7 @@ import { isPlatformPaused, workerPlatform } from "./platform-settings";
 import { recordServerError } from "./error-log";
 import { PublishError, type PublishFailureKind, type PublishMedia, type PublishPost } from "../platforms/types";
 import type { ClaimedPost } from "./delivery";
-import { saveAccountTokens } from "./oauth-refresh";
+import { loadAccountTokens, saveAccountTokens } from "./oauth-refresh";
 import { R2BudgetExceededError, reserveR2Budget } from "./r2-budget";
 
 type PublishRow = {
@@ -119,6 +119,7 @@ export async function publishClaimedPost(env: Env, claim: ClaimedPost): Promise<
     refreshToken: row.refresh_token,
     tokenExpiresAt: row.token_expires_at,
     saveTokens: (accessToken, refreshToken, expiresAt) => saveAccountTokens(env.DB, row.social_account_id, accessToken, refreshToken, expiresAt),
+    reloadTokens: () => loadAccountTokens(env.DB, row.social_account_id),
     env,
     externalAccountId: row.external_account_id,
     metadata: JSON.parse(row.metadata_json) as Record<string, any>,

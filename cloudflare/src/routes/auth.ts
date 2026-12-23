@@ -1,8 +1,18 @@
 import { Hono } from "hono";
 
+import {
+  exchangeGoogleCode,
+  expiredGoogleStateCookie,
+  findOrLinkGoogleUser,
+  googleAuthorizeUrl,
+  googleSignInConfigured,
+  googleStateCookie,
+  presentedGoogleState,
+} from "../lib/google-sign-in";
+import { publicOrigin } from "../lib/oauth";
 import { mailConfigured, sendMail } from "../lib/mailer";
 import { type AppEnv, authRateLimit, logAuthEvent, requireAuth } from "../lib/auth";
-import { hex, randomBytes, sha256Hex, timingSafeEqualStrings } from "../lib/crypto";
+import { base64Url, hex, randomBytes, sha256Hex, timingSafeEqualStrings } from "../lib/crypto";
 import { issueCsrfToken } from "../lib/csrf";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../lib/passwords";
 import {
@@ -19,7 +29,7 @@ import {
  * and JSON shapes follow the Docker app (routes/auth.js, routes/users.js) so
  * its browser code can be served unchanged later.
  *
- * Not ported yet: Google sign-in and account deletion.
+ * Not ported yet: account deletion.
  */
 const auth = new Hono<AppEnv>();
 
@@ -146,6 +156,49 @@ auth.post("/auth/login", authRateLimit, async (context) => {
   context.header("Set-Cookie", sessionCookie(session.token, session.expiresAt));
   logAuthEvent(context, "login_success", { userId: user.id, email: user.email });
   return context.json({ id: user.id, email: user.email });
+});
+
+// "Continue with Google": the Docker app's flow (routes/auth.js) for an instance
+// without sign-ups. It signs in the existing account and never creates one.
+// Outcomes the owner can act on go back to the login page as ?error=<code>,
+// which overrides/append/login.js puts into words.
+
+auth.get("/auth/google", async (context) => {
+  if (!googleSignInConfigured(context.env)) return context.text("Google sign-in is not configured on this server.", 503);
+  const state = base64Url(randomBytes(24));
+  context.header("Set-Cookie", googleStateCookie(state));
+  return context.redirect(googleAuthorizeUrl(context.env, publicOrigin(context.req.raw), state));
+});
+
+auth.get("/auth/google/callback", authRateLimit, async (context) => {
+  if (!googleSignInConfigured(context.env)) return context.text("Google sign-in is not configured on this server.", 503);
+  const database = context.env.DB;
+  // Works once: the cookie goes whatever happens next.
+  context.header("Set-Cookie", expiredGoogleStateCookie(), { append: true });
+
+  const expected = presentedGoogleState(context.req.raw);
+  const state = context.req.query("state");
+  if (!expected || !state || !(await timingSafeEqualStrings(state, expected))) return context.redirect("/login?error=google_expired");
+  // No code means the person pressed Cancel on Google's page.
+  const code = context.req.query("code");
+  if (!code) return context.redirect("/login?error=google_cancelled");
+
+  const profile = await exchangeGoogleCode(context.env, publicOrigin(context.req.raw), code);
+  if (!profile) return context.redirect("/login?error=google_failed");
+  if (!profile.emailVerified) return context.redirect("/login?error=google_unverified");
+
+  const user = await findOrLinkGoogleUser(database, profile);
+  if (!user) {
+    logAuthEvent(context, "login_failure", { email: profile.email });
+    return context.redirect("/login?error=google_no_account");
+  }
+  if (user.suspended_at) return context.redirect("/login?error=suspended");
+
+  await revokeSession(context.req.raw, database, context.env.SESSION_SECRET);
+  const session = await createSession(database, context.env.SESSION_SECRET, user.id, context.req.header("user-agent") ?? null);
+  context.header("Set-Cookie", sessionCookie(session.token, session.expiresAt), { append: true });
+  logAuthEvent(context, "login_success", { userId: user.id, email: user.email });
+  return context.redirect("/dashboard");
 });
 
 auth.post("/auth/logout", async (context) => {

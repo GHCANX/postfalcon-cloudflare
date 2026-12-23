@@ -3,6 +3,7 @@ import type { Context } from "hono";
 
 import { ownerExists } from "./auth";
 import { type AppEnv, type AuthUser, sessionUser } from "../lib/auth";
+import { googleSignInConfigured } from "../lib/google-sign-in";
 import { mailConfigured } from "../lib/mailer";
 import { adminSetupStatus, onboardingStatus } from "../lib/onboarding";
 import { platformStates } from "../lib/platform-settings";
@@ -35,7 +36,7 @@ function baseLocals(context: Context<AppEnv>, user: AuthUser | null): Record<str
     publicSite: false,
     blogEnabled: false,
     billingEnabled: false,
-    googleSignIn: false,
+    googleSignIn: googleSignInConfigured(context.env),
     emailEnabled: mailConfigured(context.env),
     isAdmin: user?.isAdmin ?? false,
     loggedIn: user !== null,
@@ -77,6 +78,8 @@ async function setupPage(context: Context<AppEnv>) {
   if (await ownerExists(context.env.DB)) return context.redirect("/login");
   return html(context, "signup", {
     ...baseLocals(context, null),
+    // Creating the owner takes the setup token, so Google can't stand in for this form.
+    googleSignIn: false,
     signupBlocked: null,
     invite: "",
     pickedPlan: null,
@@ -143,7 +146,7 @@ pageRoutes.get(
   appPage("settings", (_context, user) => ({
     createdAt: new Date(user.createdAt * 1000).toISOString(),
     hasPassword: user.hasPassword,
-    hasGoogle: false,
+    hasGoogle: user.hasGoogle,
   })),
 );
 

@@ -23,7 +23,7 @@ interface Env {
   /** Threads app (Meta, separate from the Facebook app) id and secret. */
   THREADS_CLIENT_ID?: string;
   THREADS_CLIENT_SECRET?: string;
-  /** Google OAuth client for YouTube. */
+  /** Google OAuth client, shared by "Continue with Google" on the login page and YouTube. */
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   /** Pinterest app id and secret. */

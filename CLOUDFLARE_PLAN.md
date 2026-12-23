@@ -1195,3 +1195,21 @@ merge). For the Worker:
 - Workflow suffix bumped `-v15` → `-v16` (adapters are bundled into the
   definition). Checked: `scripts/adapters.test.ts` (all checks pass, run with
   Node's `--experimental-transform-types`).
+
+### 2026-12-23: Google sign-in
+
+"Continue with Google" on the login page (`src/lib/google-sign-in.ts`, routes in
+`src/routes/auth.ts`), ported from the Docker app. Not deployed yet; no migration
+(`users.google_id` is in 0002) and no Workflow change. Differences from Docker:
+- Sign-in only. An unknown Google account is refused, since the Worker has no
+  sign-ups; an existing account is linked on first use by its verified email.
+- The state lives in a ten-minute `__Host-` cookie, because `oauth_states` rows
+  need a signed-in user.
+- An account already linked to one Google id is not matched by email from another.
+- Problems return to `/login?error=<code>`, worded by `overrides/append/login.js`.
+
+Checked: `scripts/google-sign-in.test.ts` (real migrations in node:sqlite, Google
+stubbed), typecheck, and the button and redirect in the local dev server. Not
+checked against real Google: staging has no `GOOGLE_*` secrets yet. `cf dev` did
+not pass `GOOGLE_*` from `.dev.vars` to the Worker (they are not declared in the
+config), so the local check used temporary text bindings.

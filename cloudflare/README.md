@@ -63,7 +63,8 @@ route answers 503. Locally, put them in `.dev.vars`.
 
 First sign-in on a fresh instance: `POST /api/setup` with
 `{setup_token, email, password}` (after fetching `GET /api/csrf-token`). It only
-works while the users table is empty; after that `/api/users` stays closed.
+works while the users table is empty; after that, accounts can only be created
+once Stripe is set up and sign-ups are opened (see Billing).
 
 ## Configuration reference
 
@@ -104,6 +105,7 @@ A secret set this way survives later deploys. Use `--worker postfalcon-productio
 | X | `X_CLIENT_ID`, `X_CLIENT_SECRET` | `X_METRICS` (`true` = fetch engagement counts, billed by X) | prepaid X API credits |
 | Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | | Reddit's approval |
 | Google Business Profile | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (same client as YouTube) | | Google's approval, `PUBLIC_BASE_URL` (photos), switched on in Admin → Platforms |
+| Billing | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | `STRIPE_REQUIRE_TERMS`, `TERMS_URL`, `PRIVACY_URL` | `PUBLIC_BASE_URL`; see Billing |
 | Weekly D1 backup | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `D1_DATABASE_ID` | | see below |
 
 Mastodon, Telegram and Bluesky need no operator secrets: users bring their own instance, bot token or app password. Admin → Platforms shows, per platform, which secrets are set and the exact redirect URIs to register. Locally, put any of these in `.dev.vars`.
@@ -126,6 +128,53 @@ Then `POST /api/admin/test-email` sends one to the signed-in admin. Emails sent:
 password reset, email verification, "post needs review" and "reconnect this
 account". Every send is recorded (recipient, category, status; never the body)
 in `email_deliveries`.
+
+## Billing (Stripe)
+
+Off until `STRIPE_SECRET_KEY` is set: without it every account is unlimited and
+`/pricing` does not exist. With it, customers can subscribe to Standard ($29 a
+month), Team ($39) or Pro ($49), or yearly for ten months' price, after a 7-day
+trial that needs no card. Mastodon, Bluesky and Telegram are free. Admins are
+never limited. Plans, prices and limits are in `src/lib/billing-plans.ts`.
+
+Set it up in Stripe's test mode first, then repeat with the live key:
+
+1. Apply migration `0014` (`npm run d1:migrate:staging`), then deploy. The new
+   code reads its columns on every signed-in request, so not the other way round.
+2. Create the products, prices, customer portal and webhook in Stripe:
+   `STRIPE_SECRET_KEY=sk_test_... PUBLIC_BASE_URL=https://your.domain npm run stripe:setup`.
+   It is safe to re-run, marks what it makes with `metadata.app = postfalcon`, and
+   prints the webhook's signing secret once.
+3. Set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` as Worker secrets.
+4. Set `TERMS_URL` and `PRIVACY_URL` to your own pages: `/terms` and `/privacy`
+   redirect there and answer 404 until then. The original app's texts name
+   postfalcon.co's operator, so the Worker never shows them.
+5. Open sign-ups in Admin → Settings. They are closed by default.
+
+The webhook is `POST /api/billing/webhook` with the events
+`checkout.session.completed`, `customer.subscription.updated`,
+`customer.subscription.deleted`, `customer.subscription.trial_will_end` and
+`customer.updated`. As a safety net the cron re-reads each subscriber from Stripe
+about once a day (8 at a time, so it stays within the Free plan's request limit).
+
+- **Restricted key:** a `rk_` key works for the Worker with write access to
+  Customers, Checkout Sessions, Subscriptions and Customer portal, and read
+  access to Prices. The setup script also needs write access to Products, Prices
+  and Webhook Endpoints.
+- **Changing a price:** edit `billing-plans.ts`, deploy, re-run `stripe:setup`.
+  Existing subscribers keep their old price.
+- **Test to live:** after swapping both secrets, call
+  `POST /api/admin/billing/forget-unknown-customers` with an admin API token until
+  it answers `"forgotten": 0`. It drops the test mode's customer ids.
+- **`STRIPE_REQUIRE_TERMS=true`** adds a required Terms tick to Checkout. Stripe
+  refuses it until a Terms URL is saved in the account's public details.
+- **Locally**, `cf dev` only passes on secrets declared in `cloudflare.config.ts`,
+  so declare the Stripe ones there temporarily to see the billing pages.
+- `npm run test:billing` runs the real routes against SQLite and a stand-in for
+  Stripe.
+
+All customers share this server's 7 GiB media cap and Cloudflare's free limits;
+there is no per-customer storage limit.
 
 ## Weekly D1 backup
 
@@ -232,7 +281,7 @@ secrets set with `cf workers secrets update <NAME> --worker <worker> --type secr
   is looked up on your profile; one that doesn't appear in time goes to review.
 - **Google Business Profile** posts an update to a verified location: text, one JPEG
   or PNG photo of at least 10 KB, and an optional button (`google_business_options`:
-  `action_type`, `url`). Each location is its own account, up to 12 per connection.
+  `action_type`, `url`). Each location is its own account, up to 10 per connection.
   Google must approve the Cloud project first (Basic API Access; needs a verified
   profile at least 60 days old with a website); until then the quota is 0. Off by
   default, because it shares YouTube's secrets. A consent screen left in Testing
@@ -249,7 +298,8 @@ cookie requests need the `x-csrf-token` from `GET /api/csrf-token`.
 | Area | Routes |
 | --- | --- |
 | Identity | `POST /setup`, `POST /auth/login`, `/auth/logout`, `GET /auth/me`, `POST /auth/change-password`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/verify-email`, `POST /auth/resend-verification`, `GET/POST/DELETE /auth/api-token` |
-| Admin | `GET /admin/overview`, `GET /admin/review`, `POST /admin/posts/:id/resolve`, `POST /admin/test-email` |
+| Billing | `GET /billing/status`, `POST /billing/checkout`, `/billing/portal`, `/billing/webhook` (Stripe only), `/users` (customer sign-up), `/auth/delete-account` |
+| Admin | `GET /admin/billing`, `POST /admin/billing/reconcile`, `/admin/billing/forget-unknown-customers`, `GET /admin/overview`, `GET /admin/review`, `POST /admin/posts/:id/resolve`, `POST /admin/test-email` |
 | Webhooks | `GET/POST /v1/webhooks`, `DELETE /v1/webhooks/:id`, `GET /v1/webhooks/:id/deliveries` |
 | Analytics / MCP | `GET /v1/analytics/summary`, `POST /mcp` (Bearer only) |
 | Accounts | `GET /reddit/accounts/:id/subreddits/:name` (what a subreddit takes, and its flairs), `GET /social-accounts`, `DELETE /social-accounts/:id`, `POST /bluesky/connect`, `POST /telegram/connect`, `GET /mastodon/connect?instance=` (+ callback) |

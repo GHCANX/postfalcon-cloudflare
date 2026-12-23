@@ -6,7 +6,7 @@
       'No Google Business Profile location that can take posts was found. The location must be verified, and you must own or manage it.',
     google_business_access:
       "Google refused access to your Business Profile. Usually Google hasn't approved this server's Cloud project for the Business Profile APIs yet, or they aren't enabled in it.",
-    google_business_more_locations: 'Connected the first 12 locations. Connecting more than 12 is not supported yet.',
+    google_business_more_locations: 'Connected the first 10 locations. Connecting more than 10 is not supported yet.',
   };
   const message = messages[new URLSearchParams(location.search).get('error')];
   if (message) {
